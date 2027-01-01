@@ -60,12 +60,12 @@ use super::contracts::{BuilderCode, Deployment, Market, TradingAccount};
 use super::events::{CanceledOrder, PostedOrder, decode};
 use super::ids::{ClientOrderIds, parse_venue_order_id, venue_order_id};
 use super::units::{price_to_raw, size_to_raw};
+use crate::sui::exec::{Execution, ExecutionFailure, ProgrammableTransaction, Ptb, PtbError};
 use monte_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::{
     CancelOrderRequest, FillLiquidity, OrderEvent, OrderRequest, RejectReason, Replacement,
     SubmitOrderRequest,
 };
-use crate::sui::exec::{Execution, ExecutionFailure, ProgrammableTransaction, Ptb, PtbError};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Why an invalid order-type combination (such as post-only IOC) is refused.
@@ -930,10 +930,10 @@ mod tests {
     use crate::aftermath_perps::order_entry::events::testing::{
         MakerEntry, canceled_order, filled_maker_orders, posted_order,
     };
-    use monte_core::{ActorId, Side, VenueOrderId};
-    use monte_execution::{RejectKind, ReplaceOrderRequest};
     use crate::sui::exec::Event;
     use crate::sui::exec::sui_sdk_types::{Command, Input};
+    use monte_core::{ActorId, Side, VenueOrderId};
+    use monte_execution::{RejectKind, ReplaceOrderRequest};
 
     const INSTRUMENT: &str = "AFTERMATH_PERPS:TEST-PERP";
     const NOW_MS: u64 = 1_796_792_537_381;
@@ -1411,8 +1411,18 @@ mod tests {
     #[test]
     fn an_ioc_that_misses_expires_instead_of_being_rejected() {
         for (ioc_mode, call, function, code) in [
-            (IocOrderMode::ImmediateOrCancel, "end_session", "end_session_", 11),
-            (IocOrderMode::FillOrKill, "place_limit_order", "execute_limit_order", 46),
+            (
+                IocOrderMode::ImmediateOrCancel,
+                "end_session",
+                "end_session_",
+                11,
+            ),
+            (
+                IocOrderMode::FillOrKill,
+                "place_limit_order",
+                "execute_limit_order",
+                46,
+            ),
         ] {
             let mut adapter = adapter();
             adapter.config.ioc_mode = ioc_mode;
@@ -2229,7 +2239,12 @@ mod tests {
         // Traded from another client, with or without a client order ID.
         for client_order_id in [None, Some(FIRST_CLIENT_ID + 500)] {
             let err = adapter
-                .decode_checkpoint_maker_events("other-tx", 0, &stranger(client_order_id, 1_000_000_000), TS)
+                .decode_checkpoint_maker_events(
+                    "other-tx",
+                    0,
+                    &stranger(client_order_id, 1_000_000_000),
+                    TS,
+                )
                 .unwrap_err();
             assert!(err.contains("another client"), "{err}");
         }
@@ -2247,7 +2262,10 @@ mod tests {
     fn all_five_aftermath_order_types_build_expected_move_calls() {
         // 1. Post-Only GTC (code 2)
         let mut a = adapter();
-        let po = built(&mut a, &[OrderRequest::Submit(submit("po", Side::Buy, 1.35, 10.0))]);
+        let po = built(
+            &mut a,
+            &[OrderRequest::Submit(submit("po", Side::Buy, 1.35, 10.0))],
+        );
         assert!(po.programmable.commands.iter().any(|c| matches!(
             c,
             Command::MoveCall(call) if call.function.as_str() == "place_limit_order"
@@ -2288,7 +2306,10 @@ mod tests {
         let dep = Deployment::mainnet();
         let mkt = market_bytes();
         let mut a = adapter();
-        let batch = built(&mut a, &[OrderRequest::Submit(submit("o1", Side::Buy, 1.35, 10.0))]);
+        let batch = built(
+            &mut a,
+            &[OrderRequest::Submit(submit("o1", Side::Buy, 1.35, 10.0))],
+        );
         let oid = order_id(Side::Buy, 1_350_000_000, 1);
         let posted = execution(vec![event(
             &dep,
@@ -2307,12 +2328,18 @@ mod tests {
             canceled_order(mkt, ACCOUNT_ID, oid),
         )]);
         let evs = a.executed(&cancel_batch, &canceled, TS + 1).unwrap();
-        assert!(matches!(evs.as_slice(), [OrderEvent::CancelAccepted { .. }]));
+        assert!(matches!(
+            evs.as_slice(),
+            [OrderEvent::CancelAccepted { .. }]
+        ));
         assert!(a.resting_order_ids().is_empty());
         assert!(a.client_order_ids().is_empty());
 
         // A second order canceled externally (not via adapter.executed) is detected on checkpoint stream.
-        let batch2 = built(&mut a, &[OrderRequest::Submit(submit("o2", Side::Buy, 1.34, 10.0))]);
+        let batch2 = built(
+            &mut a,
+            &[OrderRequest::Submit(submit("o2", Side::Buy, 1.34, 10.0))],
+        );
         let oid2 = order_id(Side::Buy, 1_340_000_000, 2);
         let posted2 = execution(vec![event(
             &dep,

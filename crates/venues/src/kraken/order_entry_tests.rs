@@ -3,6 +3,7 @@
 
 use super::live::{KrakenLiveConfig, RecoveryLimits, spawn_live_venue_with};
 use super::signing::KrakenCredentials;
+use futures_util::{SinkExt, StreamExt};
 use monte_core::{
     ActorId, InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, VenueOrderId,
 };
@@ -10,7 +11,6 @@ use monte_execution::{
     CancelOrderRequest, ExecutionVenue, FillLiquidity, OrderEvent, RejectReason,
     SubmitOrderRequest, TimedOrderEvent,
 };
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -22,7 +22,8 @@ use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 
 const TEST_API_KEY: &str = "test-kraken-api-key";
-const TEST_API_SECRET: &str = "kQH5HW/8p1uGOVjbgWA7FunAmGO8lsSUXNsu3eow76sz84Q18fWxnyRzBHCd3pd5nE9qa99HAZtuZuj6F1huXg==";
+const TEST_API_SECRET: &str =
+    "kQH5HW/8p1uGOVjbgWA7FunAmGO8lsSUXNsu3eow76sz84Q18fWxnyRzBHCd3pd5nE9qa99HAZtuZuj6F1huXg==";
 
 #[derive(Default)]
 struct FakeState {
@@ -246,7 +247,11 @@ fn handle_http(req: &str, state: &Arc<Mutex<FakeState>>) -> (&'static str, Strin
         } else {
             assert_eq!(api_key, Some(TEST_API_KEY), "wrong API-Key header");
         }
-        assert_eq!(api_sign, Some(expected_sig.as_str()), "wrong API-Sign header");
+        assert_eq!(
+            api_sign,
+            Some(expected_sig.as_str()),
+            "wrong API-Sign header"
+        );
         state.lock().unwrap().verified_rest_signatures += 1;
     }
 
@@ -556,10 +561,8 @@ fn startup_cancels_resting_orders_and_refuses_other_pairs() {
             "O-OWN-1".to_owned(),
             json!({"descr": {"pair": "XBTUSD"}, "cl_ord_id": "own-1"}),
         );
-        st.open_orders.insert(
-            "O-OTHER-1".to_owned(),
-            json!({"descr": {"pair": "ETHUSD"}}),
-        );
+        st.open_orders
+            .insert("O-OTHER-1".to_owned(), json!({"descr": {"pair": "ETHUSD"}}));
     }
     let err = fake2.connect().err().unwrap().to_string();
     assert!(err.contains("another pair"), "{err}");
@@ -826,12 +829,22 @@ fn a_placement_lost_before_its_reply_settles_by_client_id() {
     let resumed = (0..).take_while(|_| Instant::now() < deadline).any(|n| {
         venue.check_health().expect("recovery should succeed");
         venue
-            .submit(submit_req(&format!("after-{n}"), Side::Buy, 65_000.0, 0.01, false))
+            .submit(submit_req(
+                &format!("after-{n}"),
+                Side::Buy,
+                65_000.0,
+                0.01,
+                false,
+            ))
             .unwrap();
         std::thread::sleep(Duration::from_millis(10));
         let _ = venue.poll_with_timing();
         let st = fake.state.lock().unwrap();
-        st.ws_received.iter().filter(|m| m["method"] == "add_order").count() > 1
+        st.ws_received
+            .iter()
+            .filter(|m| m["method"] == "add_order")
+            .count()
+            > 1
     });
     assert!(resumed, "recovery should finish");
 }
@@ -841,10 +854,11 @@ fn unexplained_fill_is_fatal_and_sweeps_open_orders() {
     let fake = FakeKraken::start();
     let mut venue = fake.connect().unwrap();
 
-    fake.state.lock().unwrap().open_orders.insert(
-        "O-SWEEP-1".to_owned(),
-        json!({"descr": {"pair": "XBTUSD"}}),
-    );
+    fake.state
+        .lock()
+        .unwrap()
+        .open_orders
+        .insert("O-SWEEP-1".to_owned(), json!({"descr": {"pair": "XBTUSD"}}));
     fake.push_ws(json!({
         "channel": "executions",
         "type": "update",
@@ -954,7 +968,10 @@ fn full_fill_removes_order_and_shutdown_cancels_remaining_open_orders() {
         if let Some(v) = found {
             break v;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for 2nd add_order");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for 2nd add_order"
+        );
         std::thread::sleep(Duration::from_millis(10));
     };
     let cloid2 = sent2["params"]["cl_ord_id"].as_str().unwrap().to_owned();
@@ -1276,7 +1293,10 @@ fn trades_history_sends_consolidate_taker_false_and_errors_on_page_cap() {
     {
         let st = fake.state.lock().unwrap();
         assert_eq!(st.trades_history_bodies.len(), 1);
-        assert_eq!(st.trades_history_bodies[0]["consolidate_taker"], json!(false));
+        assert_eq!(
+            st.trades_history_bodies[0]["consolidate_taker"],
+            json!(false)
+        );
     }
 
     // Hitting the pagination cap with cursor.next still set returns an error.
@@ -1318,12 +1338,7 @@ mod live_tests {
             .await
             .unwrap();
         assert_eq!(resp["error"].as_array().unwrap().len(), 0, "{resp}");
-        let entry = resp["result"]
-            .as_object()
-            .unwrap()
-            .values()
-            .next()
-            .unwrap();
+        let entry = resp["result"].as_object().unwrap().values().next().unwrap();
         let ask: f64 = entry["a"][0].as_str().unwrap().parse().unwrap();
         let bid: f64 = entry["b"][0].as_str().unwrap().parse().unwrap();
         (bid, ask)
@@ -1379,7 +1394,9 @@ mod live_tests {
             .unwrap();
         let rest = Rest::new(DEFAULT_REST_URL, creds).unwrap();
 
-        let (def, units) = rt.block_on(rest.fetch_pair_units("BTC/USD", "KRAKEN.BTCUSD")).unwrap();
+        let (def, units) = rt
+            .block_on(rest.fetch_pair_units("BTC/USD", "KRAKEN.BTCUSD"))
+            .unwrap();
         let tick: f64 = def.tick_size.as_deref().unwrap_or("0.1").parse().unwrap();
         let (btc_bal, usd_bal) = rt.block_on(rest.balances("BTC", "USD")).unwrap();
         let open = rt.block_on(rest.open_orders(&units, true)).unwrap();
@@ -1419,13 +1436,19 @@ mod live_tests {
             .unwrap_or("0.5")
             .parse()
             .unwrap();
-        let qty = round_up_lot(min_base.max((min_quote * 1.2) / passive_price), def.qty_precision);
+        let qty = round_up_lot(
+            min_base.max((min_quote * 1.2) / passive_price),
+            def.qty_precision,
+        );
         assert!(
             usd_bal >= passive_price * qty * 2.5,
             "need at least {:.2} USD to test 2 passive orders; have {usd_bal:.2}",
             passive_price * qty * 2.5
         );
-        eprintln!("Using passive_price={passive_price} qty={qty} (notional={:.2} USD)", passive_price * qty);
+        eprintln!(
+            "Using passive_price={passive_price} qty={qty} (notional={:.2} USD)",
+            passive_price * qty
+        );
 
         let (mut venue, _) = connect_kraken_live_venue(KrakenLiveConfig {
             instrument: InstrumentId::new("KRAKEN.BTCUSD"),
@@ -1448,7 +1471,10 @@ mod live_tests {
             OrderEvent::Accepted { venue_order_id, .. } => venue_order_id.as_str().to_owned(),
             other => panic!("expected OrderAccepted, got {other:?}"),
         };
-        assert!(evs[0].timing.venue_ts.is_some(), "expected venue_ts on OrderAccepted");
+        assert!(
+            evs[0].timing.venue_ts.is_some(),
+            "expected venue_ts on OrderAccepted"
+        );
 
         venue.cancel(cancel_req("live-1", None)).unwrap();
         let evs = poll_events_timeout(&mut venue, 1, Duration::from_secs(10));
@@ -1458,7 +1484,10 @@ mod live_tests {
             "expected CancelAccepted, got {:?}",
             evs
         );
-        assert!(evs[0].timing.venue_ts.is_some(), "expected venue_ts on CancelAccepted");
+        assert!(
+            evs[0].timing.venue_ts.is_some(),
+            "expected venue_ts on CancelAccepted"
+        );
 
         // Confirm QueryOrders returns status=canceled and closetm once REST indexing catches up.
         let mut info = None;
@@ -1477,7 +1506,10 @@ mod live_tests {
         }
         let info = info.expect("QueryOrders should report status=canceled within 5s");
         eprintln!("[1] QueryOrders({venue_oid}): {info:?}");
-        assert!(info.close_time_ns.is_some(), "expected closetm on cancelled order");
+        assert!(
+            info.close_time_ns.is_some(),
+            "expected closetm on cancelled order"
+        );
 
         // 2. Reject classification: crossing post_only, insufficient funds.
         // On Kraken WS v2, add_order can reply success:true (Accepted) and then
@@ -1508,7 +1540,13 @@ mod live_tests {
         );
 
         venue
-            .submit(submit_req("live-insuff", Side::Buy, passive_price, 10.0, true))
+            .submit(submit_req(
+                "live-insuff",
+                Side::Buy,
+                passive_price,
+                10.0,
+                true,
+            ))
             .unwrap();
         let evs = poll_events_timeout(&mut venue, 1, Duration::from_secs(10));
         eprintln!("[2] insufficient funds event: {:?}", evs);
@@ -1526,7 +1564,13 @@ mod live_tests {
 
         // 3. Simultaneous cancels where one order is already gone on Kraken.
         venue
-            .submit(submit_req("live-sim-a", Side::Buy, passive_price, qty, true))
+            .submit(submit_req(
+                "live-sim-a",
+                Side::Buy,
+                passive_price,
+                qty,
+                true,
+            ))
             .unwrap();
         venue
             .submit(submit_req(
@@ -1626,7 +1670,9 @@ mod live_tests {
             .unwrap();
         let rest = Rest::new(DEFAULT_REST_URL, creds).unwrap();
 
-        let (def, _units) = rt.block_on(rest.fetch_pair_units("BTC/USD", "KRAKEN.BTCUSD")).unwrap();
+        let (def, _units) = rt
+            .block_on(rest.fetch_pair_units("BTC/USD", "KRAKEN.BTCUSD"))
+            .unwrap();
         let tick: f64 = def.tick_size.as_deref().unwrap_or("0.1").parse().unwrap();
         let (btc_before, usd_before) = rt.block_on(rest.balances("BTC", "USD")).unwrap();
         let (_bid, ask) = rt.block_on(fetch_btc_usd_bbo());
@@ -1644,10 +1690,7 @@ mod live_tests {
             .parse()
             .unwrap();
         let cross_price = round_up_tick(ask * 1.005, tick);
-        let qty = round_up_lot(
-            min_base.max((min_quote * 1.2) / ask),
-            def.qty_precision,
-        );
+        let qty = round_up_lot(min_base.max((min_quote * 1.2) / ask), def.qty_precision);
         eprintln!(
             "=== Phase 2 minimum-size fill ===\n\
              before: BTC={btc_before} USD={usd_before} ask={ask} cross_price={cross_price} qty={qty}"
@@ -1703,7 +1746,10 @@ mod live_tests {
             total_filled >= qty - 1e-12,
             "expected full IOC fill of {qty}, got {total_filled}"
         );
-        assert!(total_fee > 0.0, "expected positive quote fee, got {total_fee}");
+        assert!(
+            total_fee > 0.0,
+            "expected positive quote fee, got {total_fee}"
+        );
 
         // Wait briefly for REST indexing, then verify TradesHistory & Balance.
         std::thread::sleep(Duration::from_secs(2));
@@ -1746,7 +1792,9 @@ mod live_tests {
             .unwrap();
         let rest = Rest::new(DEFAULT_REST_URL, creds).unwrap();
 
-        let (def, units) = rt.block_on(rest.fetch_pair_units("BTC/USD", "KRAKEN.BTCUSD")).unwrap();
+        let (def, units) = rt
+            .block_on(rest.fetch_pair_units("BTC/USD", "KRAKEN.BTCUSD"))
+            .unwrap();
         let tick: f64 = def.tick_size.as_deref().unwrap_or("0.1").parse().unwrap();
         let (bid, _ask) = rt.block_on(fetch_btc_usd_bbo());
         let passive_price = round_down_tick(bid * 0.70, tick);
@@ -1858,7 +1906,10 @@ mod live_tests {
                         && let Ok(v) = serde_json::from_str::<Value>(&t)
                         && v["req_id"].as_u64() == Some(crid)
                     {
-                        assert!(v["success"].as_bool().unwrap_or(false), "WS cancel failed: {v}");
+                        assert!(
+                            v["success"].as_bool().unwrap_or(false),
+                            "WS cancel failed: {v}"
+                        );
                         cancel_lat.push(tc0.elapsed().as_secs_f64() * 1000.0);
                         break;
                     }
@@ -1917,7 +1968,10 @@ mod live_tests {
                         && let Ok(v) = serde_json::from_str::<Value>(&t)
                         && v["req_id"].as_u64() == Some(rid)
                     {
-                        assert!(v["success"].as_bool().unwrap_or(false), "WS batch_add failed: {v}");
+                        assert!(
+                            v["success"].as_bool().unwrap_or(false),
+                            "WS batch_add failed: {v}"
+                        );
                         batch_add_lat.push(t0.elapsed().as_secs_f64() * 1000.0);
                         break;
                     }
@@ -1985,7 +2039,10 @@ mod live_tests {
 
         // Confirm no open orders remain.
         let remaining = rt.block_on(rest.open_orders(&units, true)).unwrap();
-        assert!(remaining.is_empty(), "orders left open after benchmark: {remaining:?}");
+        assert!(
+            remaining.is_empty(),
+            "orders left open after benchmark: {remaining:?}"
+        );
 
         for (label, mut samples) in [
             ("WS v2 add_order", ws_add_ms),
@@ -2121,14 +2178,19 @@ mod live_tests {
                     total_fee += fee_quote;
                 }
             }
-            venue.check_health().expect("venue healthy during sell fill");
+            venue
+                .check_health()
+                .expect("venue healthy during sell fill");
             if total_filled >= sell_qty - 1e-12 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(total_filled >= sell_qty - 1e-12, "expected full sell fill");
-        assert!(total_fee > 0.0, "expected positive quote fee on sell, got {total_fee}");
+        assert!(
+            total_fee > 0.0,
+            "expected positive quote fee on sell, got {total_fee}"
+        );
 
         std::thread::sleep(Duration::from_secs(2));
         let trades = rt
@@ -2160,7 +2222,13 @@ mod live_tests {
         // and passes the balance check, then confirm the recovered session still trades.
         let passive_price = round_down_tick(bid * 0.70, tick);
         venue
-            .submit(submit_req("live-rec-1", Side::Buy, passive_price, sell_qty, true))
+            .submit(submit_req(
+                "live-rec-1",
+                Side::Buy,
+                passive_price,
+                sell_qty,
+                true,
+            ))
             .unwrap();
         let evs = poll_events_timeout(&mut venue, 1, Duration::from_secs(10));
         eprintln!("[recovery] resting order accepted: {evs:?}");
@@ -2189,7 +2257,13 @@ mod live_tests {
         // before confirming the recovered session can submit and cancel a fresh order.
         std::thread::sleep(Duration::from_millis(500));
         venue
-            .submit(submit_req("live-post-rec", Side::Buy, passive_price, sell_qty, true))
+            .submit(submit_req(
+                "live-post-rec",
+                Side::Buy,
+                passive_price,
+                sell_qty,
+                true,
+            ))
             .unwrap();
         let evs = poll_events_timeout(&mut venue, 1, Duration::from_secs(10));
         eprintln!("[recovery] post-recovery submit: {evs:?}");
@@ -2202,7 +2276,10 @@ mod live_tests {
 
         drop(venue);
         let open = rt.block_on(rest.open_orders(&units, true)).unwrap();
-        assert!(open.is_empty(), "orders left open after recovery test: {open:?}");
+        assert!(
+            open.is_empty(),
+            "orders left open after recovery test: {open:?}"
+        );
     }
 }
 

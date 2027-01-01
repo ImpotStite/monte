@@ -14,8 +14,8 @@ pub(crate) struct TravixSigner {
 
 impl TravixSigner {
     pub(crate) fn from_private_key_hex(private_key_hex: &str) -> Result<Self, String> {
-        let signer = EvmLocalSigner::from_private_key_hex(private_key_hex)
-            .map_err(|err| err.to_string())?;
+        let signer =
+            EvmLocalSigner::from_private_key_hex(private_key_hex).map_err(|err| err.to_string())?;
         Ok(Self { signer })
     }
 
@@ -29,7 +29,9 @@ impl TravixSigner {
     pub(crate) fn login_message(&self, origin: &str, nonce: &str) -> Result<String, String> {
         let origin = origin.trim_end_matches('/');
         if !(origin.starts_with("http://") || origin.starts_with("https://"))
-            || origin.chars().any(|c| c.is_whitespace() || c == '*' || c == '\\')
+            || origin
+                .chars()
+                .any(|c| c.is_whitespace() || c == '*' || c == '\\')
         {
             return Err(format!("invalid Travix login origin {origin:?}"));
         }
@@ -130,7 +132,10 @@ mod tests {
             .recover_ecdsa(secp256k1::Message::from_digest(digest), &rec_sig)
             .unwrap();
         let uncompressed = pubkey.serialize_uncompressed();
-        let recovered = format!("0x{}", hex::encode(&Keccak256::digest(&uncompressed[1..])[12..]));
+        let recovered = format!(
+            "0x{}",
+            hex::encode(&Keccak256::digest(&uncompressed[1..])[12..])
+        );
         assert_eq!(recovered, signer.address_hex());
     }
 }

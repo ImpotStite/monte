@@ -47,9 +47,7 @@ pub fn aftermath_order_rules(
 /// Crystal: worth at least `min_size` in quote, matching what simulation reads
 /// from the recorded market definition. Only resting orders must meet it; the
 /// strategy exempts an Aggressor's (`min_notional_covers_ioc`).
-pub fn crystal_order_rules(
-    params: &monte_venues::crystal::CrystalMarketParams,
-) -> OrderSizeRules {
+pub fn crystal_order_rules(params: &monte_venues::crystal::CrystalMarketParams) -> OrderSizeRules {
     OrderSizeRules {
         size_units: None,
         min_notional: params.min_size as f64 / 10f64.powi(params.quote_decimals.into()),
@@ -85,9 +83,7 @@ pub fn hellotrade_order_rules(instrument: &HelloTradeInstrument) -> Result<Order
 /// Kraken: whole lots of `10^-qty_precision`, at least `min_base_amount`
 /// (`ordermin`), and worth at least `min_quote_amount` (`costmin`), matching
 /// what simulation reads from the recorded market definition.
-pub fn kraken_order_rules(
-    definition: &monte_venues::kraken::MarketDefinition,
-) -> OrderSizeRules {
+pub fn kraken_order_rules(definition: &monte_venues::kraken::MarketDefinition) -> OrderSizeRules {
     OrderSizeRules {
         size_units: Some(10f64.powi(definition.qty_precision as i32)),
         min_notional: minimum(&definition.min_quote_amount),
@@ -227,10 +223,12 @@ pub fn kalshi_order_rules(
         ));
     }
     let size_units = units_per_step(step).unwrap_or(1.0 / step);
-    let wire_min: f64 = definition
-        .min_order_size
-        .parse()
-        .map_err(|_| format!("invalid Kalshi min_order_size {:?}", definition.min_order_size))?;
+    let wire_min: f64 = definition.min_order_size.parse().map_err(|_| {
+        format!(
+            "invalid Kalshi min_order_size {:?}",
+            definition.min_order_size
+        )
+    })?;
     let min_qty = wire_min * contract_size;
     if !min_qty.is_finite() || min_qty <= 0.0 {
         return Err(format!("Kalshi base min_order_size {min_qty} must be > 0"));
@@ -358,8 +356,14 @@ pub fn arcus_order_rules(
 pub fn edgex_order_rules(
     market: &monte_venues::edgex::MarketDefinition,
 ) -> Result<OrderSizeRules, String> {
-    let step: f64 = market.size_step.parse().map_err(|_| "invalid EdgeX size step")?;
-    let minimum = market.min_order_size.parse().map_err(|_| "invalid EdgeX minimum")?;
+    let step: f64 = market
+        .size_step
+        .parse()
+        .map_err(|_| "invalid EdgeX size step")?;
+    let minimum = market
+        .min_order_size
+        .parse()
+        .map_err(|_| "invalid EdgeX minimum")?;
     Ok(OrderSizeRules {
         size_units: Some(units_per_step(step).unwrap_or(1.0 / step)),
         min_quantity: minimum,

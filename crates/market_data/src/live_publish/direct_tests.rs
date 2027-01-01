@@ -825,7 +825,12 @@ fn ring_sizes_come_from_the_settings_within_limits() {
         let error = format!("{:#}", sizes(None, Some(&entry)).err().unwrap());
         assert!(error.contains(RING_MIB_OVERRIDES_ENV), "{bad}: {error}");
     }
-    for bad in ["OKX.BTCUSDT", "BTCUSDT=8", "OKX.BTCUSDT=8,", "OKX.BTCUSDT=8,OKX.BTCUSDT=8"] {
+    for bad in [
+        "OKX.BTCUSDT",
+        "BTCUSDT=8",
+        "OKX.BTCUSDT=8,",
+        "OKX.BTCUSDT=8,OKX.BTCUSDT=8",
+    ] {
         assert!(sizes(None, Some(bad)).is_err(), "{bad}");
     }
 }
@@ -1044,7 +1049,10 @@ fn readers_see_a_killed_recorder_while_the_waker_hangs() {
         held = held.or(socket);
     }
     assert!(held.is_some());
-    assert_eq!(client.next_timeout(Duration::from_millis(50)).unwrap(), None);
+    assert_eq!(
+        client.next_timeout(Duration::from_millis(50)).unwrap(),
+        None
+    );
     recorder.kill().unwrap();
     recorder.wait().unwrap();
     let error = client.next_timeout(TIMEOUT).unwrap_err();
@@ -1106,7 +1114,10 @@ fn a_waker_is_handed_more_than_its_socket_holds() {
         assert!(link.is_connected());
         last.contains(&Answer::Watching { id: 2, rings: 1 })
     });
-    assert!(last.contains(&Answer::Watching { id: 1, rings: RINGS }));
+    assert!(last.contains(&Answer::Watching {
+        id: 1,
+        rings: RINGS
+    }));
     wait_until("the first let go of", || waker.readers() == 1);
     ring.write(1, b"x");
     second.set_read_timeout(Some(TIMEOUT)).unwrap();

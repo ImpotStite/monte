@@ -14,7 +14,6 @@ use super::account::{AccountUpdate, RecoveryUpdates, Snapshot};
 use super::budget::{DEFAULT_REQUESTS_PER_MINUTE, RequestBudget};
 use super::orders::WsTrade;
 use super::orders::{OrderTracker, recovery::Recovery};
-use crate::recovery::{Reply, Step};
 use super::requests::{Queued, next_ready, places_order};
 use super::signing::{OrderSettlementInput, StarkSigner, parse_felt_hex, sign_order};
 use super::switch::{Switch, SwitchTimings};
@@ -24,10 +23,10 @@ use crate::live_session::{
     Interrupt, SessionEnd, disconnected, drain_commands_during_recovery, fatal,
     retry_until_or_shutdown, spawn_session_with, wait_poll_commands,
 };
+use crate::recovery::{Reply, Step};
 use crate::resting_at_startup::{RestingAtStartup, RestingOrders, cancel_resting_at_startup};
 use crate::worker::{
-    COMMAND_CAPACITY, UntimedRequests, WorkerCommand, WorkerOutput, WorkerVenue,
-    now_timestamp_ns,
+    COMMAND_CAPACITY, UntimedRequests, WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns,
 };
 use futures_util::{SinkExt, StreamExt};
 use monte_core::{InstrumentId, InternalOrderId, Side, TimeInForce, Timestamp};
@@ -100,7 +99,9 @@ pub struct ExtendedStartupInfo {
     pub starting_position: f64,
 }
 
-use super::rest::{ApiEnvelope, PlaceOrderData, RestClient, parse_rest_reject, select_max_fee_rate};
+use super::rest::{
+    ApiEnvelope, PlaceOrderData, RestClient, parse_rest_reject, select_max_fee_rate,
+};
 
 struct StartupRest<'a> {
     rt: &'a tokio::runtime::Runtime,
@@ -749,14 +750,17 @@ impl SessionState {
         let unknown = match result {
             Ok((status, text))
                 if status >= 500
-                    || (status != 429 && serde_json::from_str::<ApiEnvelope<Value>>(&text).is_err()) =>
+                    || (status != 429
+                        && serde_json::from_str::<ApiEnvelope<Value>>(&text).is_err()) =>
             {
                 format!("Extended submit HTTP {status}: outcome unknown")
             }
             Ok((status, text)) => {
                 if let Some(reason) = parse_rest_reject(status, &text, parent.is_some(), false) {
                     if !self.tracker.is_unanswered(id) {
-                        eprintln!("Extended refused {id}, already reported by the account stream: {reason:?}");
+                        eprintln!(
+                            "Extended refused {id}, already reported by the account stream: {reason:?}"
+                        );
                         return Ok(());
                     }
                     let parent = parent.filter(|parent| !self.ended_in_flight(sent, parent));
@@ -782,8 +786,11 @@ impl SessionState {
     fn handle_ws_text(&mut self, text: &str, output: &WorkerOutput) -> Result<(), ExecutionError> {
         let trades = AccountUpdate::parse(text)?.apply_orders(&mut self.tracker, output)?;
         let sent_before = self.next_request;
-        self.held_trades
-            .extend(trades.into_iter().map(|trade| HeldTrade { trade, sent_before }));
+        self.held_trades.extend(
+            trades
+                .into_iter()
+                .map(|trade| HeldTrade { trade, sent_before }),
+        );
         self.apply_held_trades(output)
     }
 
@@ -824,7 +831,9 @@ impl SessionState {
     }
 
     fn orders_in_flight(&self) -> bool {
-        self.in_flight.iter().any(|sent| places_order(&sent.command))
+        self.in_flight
+            .iter()
+            .any(|sent| places_order(&sent.command))
     }
 
     async fn mass_cancel(&self) -> Result<(), String> {
@@ -858,15 +867,16 @@ impl SessionState {
             .map_err(Interrupt::Failed)?;
         let rest = self.rest.clone();
         // An uncertain placement can land after the original countdown.
-        let mut refresh = self
-            .outcome_unknown
-            .then(|| interval(DMS_REFRESH_INTERVAL));
+        let mut refresh = self.outcome_unknown.then(|| interval(DMS_REFRESH_INTERVAL));
         if let Some(timer) = &mut refresh {
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         }
         let mut recovery = Recovery::start(
-            &self.tracker, self.starting_position + self.tracker.filled_net_qty, deadline,
-        ).map_err(Interrupt::Failed)?;
+            &self.tracker,
+            self.starting_position + self.tracker.filled_net_qty,
+            deadline,
+        )
+        .map_err(Interrupt::Failed)?;
         let mut socket = None;
         while let Some(step) = recovery.episode.step {
             if step == Step::Connect {
@@ -881,24 +891,33 @@ impl SessionState {
                     )
                     .await
                     .ok_or(Interrupt::Shutdown)?
-                    .map_err(|err| Interrupt::Lost(format!("Extended reconnect after {reason}: {err}")))
-                }).await?;
-                recovery.reply(Reply::Connected, &mut self.tracker, output).map_err(Interrupt::Failed)?;
+                    .map_err(|err| {
+                        Interrupt::Lost(format!("Extended reconnect after {reason}: {err}"))
+                    })
+                })
+                .await?;
+                recovery
+                    .reply(Reply::Connected, &mut self.tracker, output)
+                    .map_err(Interrupt::Failed)?;
                 continue;
             }
 
-            let ws = socket.as_mut().ok_or_else(|| Interrupt::Lost("missing recovery socket".into()))?;
+            let ws = socket
+                .as_mut()
+                .ok_or_else(|| Interrupt::Lost("missing recovery socket".into()))?;
             match step {
                 Step::Connect => unreachable!(),
                 Step::Read => {
                     let read = self.read_snapshot(rx, output, deadline);
-                    let Some(snapshot) = with_switch_refresh(
-                        &rest, &mut refresh, Some((&mut updates, ws)), read,
-                    ).await? else {
+                    let Some(snapshot) =
+                        with_switch_refresh(&rest, &mut refresh, Some((&mut updates, ws)), read)
+                            .await?
+                    else {
                         recovery.episode.lost().map_err(Interrupt::Failed)?;
                         continue;
                     };
-                    recovery.reconcile(&mut self.tracker, snapshot, &mut updates, output)
+                    recovery
+                        .reconcile(&mut self.tracker, snapshot, &mut updates, output)
                         .map_err(Interrupt::Failed)?;
                 }
                 Step::Position => {
@@ -907,8 +926,13 @@ impl SessionState {
                     let position = if self.kind == MarketKind::Perp {
                         let read = self.read_position(rx, output, deadline);
                         let Some(position) = with_switch_refresh(
-                            &rest, &mut refresh, Some((&mut updates, ws)), read,
-                        ).await? else {
+                            &rest,
+                            &mut refresh,
+                            Some((&mut updates, ws)),
+                            read,
+                        )
+                        .await?
+                        else {
                             recovery.episode.lost().map_err(Interrupt::Failed)?;
                             continue;
                         };
@@ -920,13 +944,18 @@ impl SessionState {
                         recovery.episode.invalidate().map_err(Interrupt::Failed)?;
                         continue;
                     }
-                    recovery.position(position, &mut self.tracker, output).map_err(Interrupt::Failed)?;
+                    recovery
+                        .position(position, &mut self.tracker, output)
+                        .map_err(Interrupt::Failed)?;
                 }
                 Step::Arm => {
                     let armed_at = Instant::now();
                     let arm = async {
-                        rest.set_deadmanswitch(DMS_COUNTDOWN_SECS).await
-                            .map_err(|err| Interrupt::Lost(format!("Extended re-arm failed: {err}")))
+                        rest.set_deadmanswitch(DMS_COUNTDOWN_SECS)
+                            .await
+                            .map_err(|err| {
+                                Interrupt::Lost(format!("Extended re-arm failed: {err}"))
+                            })
                     };
                     if updates.monitor(ws, arm).await?.is_none() {
                         recovery.episode.lost().map_err(Interrupt::Failed)?;
@@ -937,13 +966,17 @@ impl SessionState {
                         continue;
                     }
                     self.switch.armed(armed_at);
-                    recovery.reply(Reply::Armed, &mut self.tracker, output).map_err(Interrupt::Failed)?;
+                    recovery
+                        .reply(Reply::Armed, &mut self.tracker, output)
+                        .map_err(Interrupt::Failed)?;
                 }
                 Step::Drain => {
                     if drain_commands_during_recovery(rx, output, "Extended") {
                         return Err(Interrupt::Shutdown);
                     }
-                    recovery.reply(Reply::Drained, &mut self.tracker, output).map_err(Interrupt::Failed)?;
+                    recovery
+                        .reply(Reply::Drained, &mut self.tracker, output)
+                        .map_err(Interrupt::Failed)?;
                 }
             }
             if recovery.episode.step == Some(Step::Read) {
@@ -1015,9 +1048,9 @@ impl SessionState {
 }
 
 async fn refresh_switch(rest: &RestClient) -> Result<(), Interrupt> {
-    rest.set_deadmanswitch(DMS_COUNTDOWN_SECS).await.map_err(|err| {
-        Interrupt::Lost(format!("Extended recovery switch refresh failed: {err}"))
-    })
+    rest.set_deadmanswitch(DMS_COUNTDOWN_SECS)
+        .await
+        .map_err(|err| Interrupt::Lost(format!("Extended recovery switch refresh failed: {err}")))
 }
 
 async fn with_switch_refresh<T>(
@@ -1065,7 +1098,9 @@ async fn before_recovery_deadline<T>(
     match tokio::time::timeout_at(deadline, recovery).await {
         Ok(Err(err)) => Err(err),
         Ok(Ok(value)) if Instant::now() < deadline => Ok(value),
-        _ => Err(Interrupt::Lost(format!("Extended recovery timed out after {reason}"))),
+        _ => Err(Interrupt::Lost(format!(
+            "Extended recovery timed out after {reason}"
+        ))),
     }
 }
 
@@ -1075,7 +1110,8 @@ async fn ready_rearm_at_deadline_cannot_resume_trading() {
     let result = before_recovery_deadline(deadline, "disconnect", async {
         tokio::time::sleep_until(deadline).await;
         Ok(())
-    }).await;
+    })
+    .await;
     assert!(matches!(result, Err(Interrupt::Lost(_))));
 }
 
@@ -1134,7 +1170,9 @@ async fn stop_after_fatal(
     error: ExecutionError,
 ) {
     let may_land = state.orders_in_flight()
-        || state.last_order_at.is_some_and(|at| at.elapsed() < ORDER_HOLD);
+        || state
+            .last_order_at
+            .is_some_and(|at| at.elapsed() < ORDER_HOLD);
     let (rest, market) = (state.rest.clone(), state.config.market_name.clone());
     let mut first_cancel = tokio::spawn(async move {
         if let Err(err) = rest.mass_cancel_market(&market).await {
@@ -1225,7 +1263,9 @@ async fn run_session(
             }
         } else {
             let in_flight = state.in_flight.iter().map(|sent| &sent.command);
-            if let Some(next) = next_ready(&mut state.queue, in_flight, |id| state.tracker.price(id)) {
+            if let Some(next) =
+                next_ready(&mut state.queue, in_flight, |id| state.tracker.price(id))
+            {
                 started = true;
                 result = state.start(next, output);
             } else if !commands_open && state.queue.is_empty() && state.in_flight.is_empty() {

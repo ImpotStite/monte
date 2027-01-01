@@ -44,7 +44,11 @@ fn signer() -> EvmLocalSigner {
 fn encode_order_call(id: u64) -> Vec<u8> {
     encode_call(
         "replaceOrder(uint256,uint256,uint256)",
-        &[uint_word(id.into()), uint_word(61_346_000), uint_word(20_000)],
+        &[
+            uint_word(id.into()),
+            uint_word(61_346_000),
+            uint_word(20_000),
+        ],
     )
 }
 

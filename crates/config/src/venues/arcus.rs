@@ -45,7 +45,11 @@ pub struct ArcusVenueConfig {
 pub(crate) fn validate_arcus_venue(venue: &ArcusVenueConfig, errors: &mut Vec<ValidationError>) {
     validate_venue_instrument(venue.instrument.as_ref(), "ARCUS.", "Arcus", errors);
     validate_positive_option(venue.tick_size, "venue.tick_size", errors);
-    if venue.market.as_deref().is_none_or(|market| market.trim().is_empty()) {
+    if venue
+        .market
+        .as_deref()
+        .is_none_or(|market| market.trim().is_empty())
+    {
         errors.push(ValidationError::new(
             "venue.market",
             "missing the Arcus market name, e.g. BTC-USD",
@@ -62,7 +66,10 @@ pub(crate) fn validate_arcus_venue(venue: &ArcusVenueConfig, errors: &mut Vec<Va
         ));
     }
     if venue.account_index > 9 {
-        errors.push(ValidationError::new("venue.account_index", "must be 0 to 9"));
+        errors.push(ValidationError::new(
+            "venue.account_index",
+            "must be 0 to 9",
+        ));
     }
     validate_nonzero_options(
         &[(venue.shutdown_grace_secs, "venue.shutdown_grace_secs")],

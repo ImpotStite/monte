@@ -542,7 +542,11 @@ mod tests {
             }
         }
         // The whole hour without a call: nothing more was earned.
-        assert!(interest_between(until(119), 0, end, HOUR).unwrap().is_empty());
+        assert!(
+            interest_between(until(119), 0, end, HOUR)
+                .unwrap()
+                .is_empty()
+        );
         // With the call, the rest of the hour does not matter.
         let mut readings = until(75);
         readings.push(Reading {

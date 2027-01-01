@@ -41,7 +41,11 @@ pub(crate) fn full_level_updates<E: TradeExtra>(
             asks: asks.clone(),
         },
         LevelPayload::Trade {
-            side, price, size, trade_id, extra,
+            side,
+            price,
+            size,
+            trade_id,
+            extra,
         } => LevelEventKind::Trade {
             side: *side,
             price: *price,

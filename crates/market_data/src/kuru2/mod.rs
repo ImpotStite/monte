@@ -22,9 +22,9 @@ mod venue;
 pub use archive::run_from_env;
 
 use crate::recorder_common::{ConfiguredMarket, validate_market_address, validate_markets};
+use anyhow::{Context, Result, ensure};
 use monte_venues::kuru2::definition::MarketDefinition;
 use monte_venues::kuru2::quote::QuoteScales;
-use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 

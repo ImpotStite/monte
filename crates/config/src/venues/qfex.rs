@@ -100,7 +100,10 @@ pub(crate) fn validate_qfex_venue(venue: &QfexVenueConfig, errors: &mut Vec<Vali
         if let Some(s) = val
             && s.trim().is_empty()
         {
-            errors.push(ValidationError::new(field, "must not be blank when provided"));
+            errors.push(ValidationError::new(
+                field,
+                "must not be blank when provided",
+            ));
         }
     }
     crate::validation::validate_env_names(

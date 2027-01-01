@@ -623,13 +623,7 @@ impl BinanceBookState {
         (bids, asks)
     }
 
-    fn apply_bbo_side(
-        &mut self,
-        side: Side,
-        price: f64,
-        size: f64,
-        deltas: &mut Vec<LevelChange>,
-    ) {
+    fn apply_bbo_side(&mut self, side: Side, price: f64, size: f64, deltas: &mut Vec<LevelChange>) {
         use std::ops::Bound;
         let mut better = self.raw_book.levels_better_than(side, price);
         let bits = price.to_bits();
@@ -797,18 +791,38 @@ mod tests {
             &[lvl(100.0, 5.0), lvl(99.0, 4.0)],
             &[lvl(101.0, 6.0), lvl(102.0, 7.0)],
         );
-        assert!(state.apply_bbo(Some(100), 100.5, 1.0, 101.0, 6.0).is_empty());
+        assert!(
+            state
+                .apply_bbo(Some(100), 100.5, 1.0, 101.0, 6.0)
+                .is_empty()
+        );
         assert!(state.apply_bbo(Some(99), 100.5, 1.0, 101.0, 6.0).is_empty());
-        assert!(state.apply_bbo(Some(101), 102.0, 1.0, 101.0, 1.0).is_empty());
+        assert!(
+            state
+                .apply_bbo(Some(101), 102.0, 1.0, 101.0, 1.0)
+                .is_empty()
+        );
         assert!(state.apply_bbo(Some(101), 0.0, 1.0, 101.0, 1.0).is_empty());
-        assert!(state.apply_bbo(Some(101), 100.0, 0.0, 101.0, 1.0).is_empty());
+        assert!(
+            state
+                .apply_bbo(Some(101), 100.0, 0.0, 101.0, 1.0)
+                .is_empty()
+        );
         assert!(
             state
                 .apply_bbo(Some(101), f64::NAN, 1.0, 101.0, 1.0)
                 .is_empty()
         );
-        assert!(state.apply_bbo(Some(105), 100.0, 5.0, 101.0, 6.0).is_empty());
-        assert!(state.apply_bbo(Some(104), 100.5, 1.0, 101.0, 6.0).is_empty());
+        assert!(
+            state
+                .apply_bbo(Some(105), 100.0, 5.0, 101.0, 6.0)
+                .is_empty()
+        );
+        assert!(
+            state
+                .apply_bbo(Some(104), 100.5, 1.0, 101.0, 6.0)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -914,17 +928,18 @@ mod tests {
             &[lvl(100.0, 5.0), lvl(99.0, 4.0)],
             &[lvl(101.0, 6.0), lvl(102.0, 7.0)],
         );
-        assert_eq!(
-            bids,
-            vec![lvl(100.5, 2.0), lvl(100.0, 5.0), lvl(99.0, 4.0)]
-        );
+        assert_eq!(bids, vec![lvl(100.5, 2.0), lvl(100.0, 5.0), lvl(99.0, 4.0)]);
         assert_eq!(asks, vec![lvl(101.5, 3.0), lvl(102.0, 7.0)]);
         assert!(state.has_active_bbo());
 
         let (bids, asks) = state.apply_snapshot(None, &[], &[]);
         assert!(bids.is_empty() && asks.is_empty());
         assert!(!state.has_active_bbo());
-        assert!(state.apply_bbo(Some(120), 100.5, 2.0, 101.5, 3.0).is_empty());
+        assert!(
+            state
+                .apply_bbo(Some(120), 100.5, 2.0, 101.5, 3.0)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -948,7 +963,11 @@ mod tests {
         assert_eq!(consumer.size_at(Side::Buy, 99.0), 8.0);
         assert_eq!(state.raw_book_image().0[0], lvl(100.0, 5.0));
 
-        assert!(state.apply_bbo(Some(102), 100.6, 1.0, 101.0, 6.0).is_empty());
+        assert!(
+            state
+                .apply_bbo(Some(102), 100.6, 1.0, 101.0, 6.0)
+                .is_empty()
+        );
         let bbo = state.apply_bbo(Some(105), 100.6, 1.0, 101.0, 6.0);
         apply_to_consumer(&mut consumer, &bbo);
         assert_eq!(consumer.best_bid(), Some(100.6));
@@ -976,11 +995,7 @@ mod tests {
     fn canonical_diff_matching_fast_depth_emits_no_redundant_updates() {
         let mut state = BinanceBookState::default();
         let mut consumer = LocalBook::default();
-        let (bids, asks) = state.apply_snapshot(
-            Some(100),
-            &[lvl(100.0, 5.0)],
-            &[lvl(101.0, 6.0)],
-        );
+        let (bids, asks) = state.apply_snapshot(Some(100), &[lvl(100.0, 5.0)], &[lvl(101.0, 6.0)]);
         consumer.reset(&bids, &asks);
 
         let fast = state.apply_fast_l2_update(108, Some(100), &[chg(Side::Buy, 100.0, 9.0)]);
@@ -1042,15 +1057,15 @@ mod tests {
     fn shadowed_fast_depth_and_canonical_under_bbo_reconcile_cleanly_on_catchup() {
         let mut state = BinanceBookState::default();
         let mut consumer = LocalBook::default();
-        let (bids, asks) = state.apply_snapshot(
-            Some(100),
-            &[lvl(100.0, 5.0)],
-            &[lvl(101.0, 6.0)],
-        );
+        let (bids, asks) = state.apply_snapshot(Some(100), &[lvl(100.0, 5.0)], &[lvl(101.0, 6.0)]);
         consumer.reset(&bids, &asks);
 
         // No-op BBO at u=110 sets last_bbo without adding overlaid entries.
-        assert!(state.apply_bbo(Some(110), 100.0, 5.0, 101.0, 6.0).is_empty());
+        assert!(
+            state
+                .apply_bbo(Some(110), 100.0, 5.0, 101.0, 6.0)
+                .is_empty()
+        );
         // Shadowed @depth@0ms at u=105 and canonical @depth@100ms at u=105 touch 100.0 -> 9.0.
         assert!(
             state
@@ -1075,11 +1090,7 @@ mod tests {
     fn fast_depth_clearing_bbo_reconciles_transient_phantom_bbo_level() {
         let mut state = BinanceBookState::default();
         let mut consumer = LocalBook::default();
-        let (bids, asks) = state.apply_snapshot(
-            Some(100),
-            &[lvl(100.0, 5.0)],
-            &[lvl(101.0, 6.0)],
-        );
+        let (bids, asks) = state.apply_snapshot(Some(100), &[lvl(100.0, 5.0)], &[lvl(101.0, 6.0)]);
         consumer.reset(&bids, &asks);
 
         // Transient BBO at u=103 posts Buy 100.5 @ 2.0.

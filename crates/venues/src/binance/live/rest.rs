@@ -8,8 +8,8 @@ use super::super::{
     Category, ExchangeInfo, MarketDefinition, exchange_info_url, parse_perp_position_amt,
     parse_spot_asset_total, resolve_trading_symbol,
 };
-use serde_json::Value;
 use crate::binance_compat::ServerClock;
+use serde_json::Value;
 use std::time::Duration;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -123,12 +123,17 @@ impl Rest {
         self.open_orders(&[]).await
     }
 
-    pub(super) async fn open_orders(&self, params: &[(&str, String)]) -> Result<Vec<(String, u64)>, String> {
+    pub(super) async fn open_orders(
+        &self,
+        params: &[(&str, String)],
+    ) -> Result<Vec<(String, u64)>, String> {
         let path = match self.category {
             Category::Spot => "/api/v3/openOrders",
             Category::Perp => "/fapi/v1/openOrders",
         };
-        let json = self.signed_request(reqwest::Method::GET, path, params).await?;
+        let json = self
+            .signed_request(reqwest::Method::GET, path, params)
+            .await?;
         let list = json
             .as_array()
             .ok_or_else(|| format!("Binance openOrders is not an array: {json}"))?;
@@ -157,7 +162,9 @@ impl Rest {
     }
 
     /// Cancel all open orders on `self.symbol`, preserving `(http_status, code, msg)` on refusal.
-    pub(super) async fn cancel_all_open_orders_raw(&self) -> Result<(), (Option<u16>, i64, String)> {
+    pub(super) async fn cancel_all_open_orders_raw(
+        &self,
+    ) -> Result<(), (Option<u16>, i64, String)> {
         let path = match self.category {
             Category::Spot => "/api/v3/openOrders",
             Category::Perp => "/fapi/v1/allOpenOrders",
@@ -204,9 +211,7 @@ impl Rest {
             .signed_request_raw(reqwest::Method::GET, path, &params)
             .await
         {
-            Ok(json) => {
-                RestOrderStatus::parse(&json, cloid, step).map(Some)
-            }
+            Ok(json) => RestOrderStatus::parse(&json, cloid, step).map(Some),
             Err((_, -2013, _)) => Ok(None),
             Err((_, code, msg)) => Err(format!("Binance order query failed ({code}): {msg}")),
         }
@@ -327,7 +332,9 @@ impl Rest {
             .await
             .map_err(|e| format!("Binance listenKey body: {e}"))?;
         if !status.is_success() {
-            return Err(format!("Binance create listenKey refused ({status}): {text}"));
+            return Err(format!(
+                "Binance create listenKey refused ({status}): {text}"
+            ));
         }
         let json: Value =
             serde_json::from_str(&text).map_err(|e| format!("Binance listenKey JSON: {e}"))?;
@@ -405,6 +412,7 @@ impl Rest {
             }
             return Err((Some(status_code), status_code as i64, text));
         }
-        serde_json::from_str(&text).map_err(|e| (None, -1, format!("JSON parse error: {e}: {text}")))
+        serde_json::from_str(&text)
+            .map_err(|e| (None, -1, format!("JSON parse error: {e}: {text}")))
     }
 }

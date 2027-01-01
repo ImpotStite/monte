@@ -142,13 +142,11 @@ pub(crate) fn parse_message(raw: &str) -> Result<ParsedMessage<KucoinTradeExtra>
         let detail = message
             .map(Cow::into_owned)
             .or_else(|| {
-                env.error_data
-                    .filter(|d| d.get() != "null")
-                    .map(|d| {
-                        raw_str(d)
-                            .map(Cow::into_owned)
-                            .unwrap_or_else(|| d.get().to_string())
-                    })
+                env.error_data.filter(|d| d.get() != "null").map(|d| {
+                    raw_str(d)
+                        .map(Cow::into_owned)
+                        .unwrap_or_else(|| d.get().to_string())
+                })
             })
             .unwrap_or_else(|| raw.to_string());
         return Ok(ParsedMessage::Error(detail));
@@ -352,8 +350,20 @@ mod tests {
         assert_eq!(obu.last_seq, 42321755864);
         assert_eq!(obu.timestamp_ns, 1_796_658_183_067_000_000);
         assert_eq!(obu.event_timestamp_ns, Some(1_796_658_183_076_127_700));
-        assert_eq!(obu.bids, vec![Level { price: 47682.4, size: 0.25 }]);
-        assert_eq!(obu.asks, vec![Level { price: 47682.5, size: 0.5 }]);
+        assert_eq!(
+            obu.bids,
+            vec![Level {
+                price: 47682.4,
+                size: 0.25
+            }]
+        );
+        assert_eq!(
+            obu.asks,
+            vec![Level {
+                price: 47682.5,
+                size: 0.5
+            }]
+        );
 
         let delta = r#"{
             "T": "obu.FUTURES",
@@ -416,8 +426,20 @@ mod tests {
         assert_eq!(obu.depth, 1);
         assert_eq!(obu.first_seq, 42321755900);
         assert_eq!(obu.last_seq, 42321755900);
-        assert_eq!(obu.bids, vec![Level { price: 47682.4, size: 0.5 }]);
-        assert_eq!(obu.asks, vec![Level { price: 47682.5, size: 0.75 }]);
+        assert_eq!(
+            obu.bids,
+            vec![Level {
+                price: 47682.4,
+                size: 0.5
+            }]
+        );
+        assert_eq!(
+            obu.asks,
+            vec![Level {
+                price: 47682.5,
+                size: 0.75
+            }]
+        );
     }
 
     #[test]

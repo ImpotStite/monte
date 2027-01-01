@@ -1446,10 +1446,7 @@ fn a_lost_placement_leaves_time_to_confirm_the_position() {
     sockets.expect_write();
     api.results(
         "atlas.getPositions",
-        vec![
-            json!([]),
-            json!([{"marketId": MARKET_ID, "size": "0.5"}]),
-        ],
+        vec![json!([]), json!([{"marketId": MARKET_ID, "size": "0.5"}])],
     );
     sockets.close_trading();
     sockets.expect_subscribe();
@@ -1676,10 +1673,7 @@ fn startup_refuses_another_writers_order_on_same_market() {
         ],
     );
     let error = spawn(live_config(&sockets, &api)).err().unwrap();
-    assert!(
-        error.to_string().contains("another writer"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("another writer"), "{error}");
     // Our own order (seq 11) was cancelled first; the foreign order (seq 12) was not.
     let cancel = api.expect("/seq/tx");
     let envelope = envelope_of(&cancel.body);
@@ -1786,10 +1780,7 @@ fn a_lost_placement_recorded_rejected_is_settled_rejected() {
             .settle_lost_placement(&"o1".into(), Some(&record), NOW)
             .unwrap(),
     );
-    assert!(matches!(
-        events.as_slice(),
-        [OrderEvent::Rejected { .. }]
-    ));
+    assert!(matches!(events.as_slice(), [OrderEvent::Rejected { .. }]));
     assert!(!orders.has_open_orders());
 }
 

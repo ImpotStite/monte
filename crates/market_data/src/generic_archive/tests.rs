@@ -314,7 +314,12 @@ fn envelope_archive_writers_tracks_sequence_gaps_and_resets_across_sessions() {
         published_ts_ns: Some(ts),
     };
     let make_packet = |ts: u64, val: f64| {
-        MarketDataPacket::scalar_update(ScalarUpdate::new(ts, "EXT_MODEL.MONUSDC", "alpha", Some(val)))
+        MarketDataPacket::scalar_update(ScalarUpdate::new(
+            ts,
+            "EXT_MODEL.MONUSDC",
+            "alpha",
+            Some(val),
+        ))
     };
 
     const T0: u64 = 1_795_467_590_000_000_000;
@@ -325,7 +330,11 @@ fn envelope_archive_writers_tracks_sequence_gaps_and_resets_across_sessions() {
             AvroCodecChoice::Null,
         );
         writers
-            .write_packet(&make_meta("sess-1", 0, T0), &make_packet(T0, 1.0), T0 as i64)
+            .write_packet(
+                &make_meta("sess-1", 0, T0),
+                &make_packet(T0, 1.0),
+                T0 as i64,
+            )
             .unwrap();
         // Empty-updates envelope consumes sequence 1 cleanly.
         writers.observe_empty_envelope(&make_meta("sess-1", 1, T0 + 1));
@@ -463,7 +472,8 @@ fn write_packet_classifies_invalid_messages_and_guards_finalized_windows() {
             .unwrap();
         // A late packet arriving while the newer segment is open is also rejected
         // as InvalidMessage instead of inverting the open segment filename.
-        let mut poison_seq_meta = make_meta("EXT_MODEL", "EXT_MODEL.MONUSDC", "default", T0 + 2_000);
+        let mut poison_seq_meta =
+            make_meta("EXT_MODEL", "EXT_MODEL.MONUSDC", "default", T0 + 2_000);
         poison_seq_meta.publisher_sequence = Some(u64::MAX);
         assert!(matches!(
             writers.write_packet(&poison_seq_meta, &packet, (next_ts + 1_000) as i64),
@@ -497,14 +507,14 @@ fn write_packet_classifies_invalid_messages_and_guards_finalized_windows() {
         )
         .unwrap_err();
         assert!(format!("{mixed_err:#}").contains("mixes update timestamps"));
-        mixed_payload["updates"][1]["update"] = serde_json::json!(
-            monte_engine::MarketDataUpdate::scalar_update(
+        mixed_payload["updates"][1]["update"] =
+            serde_json::json!(monte_engine::MarketDataUpdate::scalar_update(
                 ScalarUpdate::new(next_ts, "EXT_MODEL.OTHER", "beta", Some(2.0))
-            )
-        );
+            ));
         let error = crate::live_consume::parse_unscaled_market_data_envelope(
             mixed_payload.to_string().as_bytes(),
-        ).unwrap_err();
+        )
+        .unwrap_err();
         assert!(format!("{error:#}").contains("another instrument"));
         writers.close_all((next_ts + 2_000) as i64).unwrap();
     });
@@ -620,7 +630,11 @@ fn replay_preserves_distinct_update_timestamps_and_filters_without_truncating() 
             Some(1.0),
         ));
         writers
-            .write_packet(&make_meta(0, START + 1_000), &skewed_packet, (START + 1_000) as i64)
+            .write_packet(
+                &make_meta(0, START + 1_000),
+                &skewed_packet,
+                (START + 1_000) as i64,
+            )
             .unwrap();
         // Row 2: subsequent in-window row with distinct embedded timestamp < received_ts_ns.
         let in_window_ts = START + 2_000;
@@ -648,7 +662,10 @@ fn replay_preserves_distinct_update_timestamps_and_filters_without_truncating() 
         let delayed_ts = START + 59_000_000_000;
         let received = START + 61_000_000_000;
         let delayed = MarketDataPacket::scalar_update(ScalarUpdate::new(
-            delayed_ts, instrument.as_str(), "alpha", Some(3.0),
+            delayed_ts,
+            instrument.as_str(),
+            "alpha",
+            Some(3.0),
         ));
         writers
             .write_packet(&make_meta(3, received), &delayed, received as i64)
@@ -759,11 +776,7 @@ fn writer_rejects_sanitized_partition_collision_between_distinct_instruments() {
             .write_packet(&make_meta("EXT_MODEL.BTC/USDT"), &pkt1, T0 as i64)
             .expect("first instrument writes cleanly");
         let err = writers
-            .write_packet(
-                &make_meta("EXT_MODEL.BTC_USDT"),
-                &pkt2,
-                (T0 + 1_000) as i64,
-            )
+            .write_packet(&make_meta("EXT_MODEL.BTC_USDT"), &pkt2, (T0 + 1_000) as i64)
             .expect_err("colliding canonical instrument must be rejected");
         assert!(
             matches!(err, WritePacketError::InvalidMessage(_)),

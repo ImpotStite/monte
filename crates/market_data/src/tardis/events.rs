@@ -119,7 +119,10 @@ impl TardisEvent {
                 Value::Union(
                     2,
                     Box::new(Value::Record(vec![
-                        ("tradeId".to_owned(), opt_string_to_avro(trade_id.as_deref())),
+                        (
+                            "tradeId".to_owned(),
+                            opt_string_to_avro(trade_id.as_deref()),
+                        ),
                         ("side".to_owned(), side.avro_enum()),
                         ("price".to_owned(), Value::Double(*price)),
                         ("size".to_owned(), Value::Double(*size)),

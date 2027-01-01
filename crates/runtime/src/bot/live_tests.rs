@@ -98,10 +98,7 @@ fn quoting_runtime(venue: &ThreadedVenue) -> LiveRuntime<ThreadedVenue> {
 }
 
 /// [`quoting_runtime`] on `config_json`, a variant of `runtime_config_json`.
-fn quoting_runtime_with(
-    venue: &ThreadedVenue,
-    config_json: &str,
-) -> LiveRuntime<ThreadedVenue> {
+fn quoting_runtime_with(venue: &ThreadedVenue, config_json: &str) -> LiveRuntime<ThreadedVenue> {
     let runtime = quoting_strategy_runtime(
         config_json,
         venue.clone(),
@@ -363,12 +360,14 @@ fn consecutive_malformed_envelopes_trigger_shutdown_and_sweep() {
             _timeout: Duration,
             _busy_poll: bool,
         ) -> anyhow::Result<LiveRead> {
-            Ok(LiveRead::Message(monte_market_data::live_consume::NatsMessage {
-                subject: "md.test.book".to_owned(),
-                subscription_id: 1,
-                reply: None,
-                payload: b"not-a-valid-envelope".to_vec(),
-            }))
+            Ok(LiveRead::Message(
+                monte_market_data::live_consume::NatsMessage {
+                    subject: "md.test.book".to_owned(),
+                    subscription_id: 1,
+                    reply: None,
+                    payload: b"not-a-valid-envelope".to_vec(),
+                },
+            ))
         }
     }
 
@@ -391,8 +390,14 @@ fn consecutive_malformed_envelopes_trigger_shutdown_and_sweep() {
         pin_cpu: None,
         disable_kuru2_reconcile: false,
     };
-    let error = live_loop(&mut runtime, &mut MalformedFeed, &comms, &mut stats, &settings)
-        .unwrap_err();
+    let error = live_loop(
+        &mut runtime,
+        &mut MalformedFeed,
+        &comms,
+        &mut stats,
+        &settings,
+    )
+    .unwrap_err();
     let msg = error.to_string();
     assert!(
         msg.contains("consecutive malformed market data envelopes"),
@@ -425,12 +430,14 @@ fn heartbeat_resets_consecutive_malformed_envelope_counter() {
             } else {
                 b"not-a-valid-envelope".to_vec()
             };
-            Ok(LiveRead::Message(monte_market_data::live_consume::NatsMessage {
-                subject: "md.test.book".to_owned(),
-                subscription_id: 1,
-                reply: None,
-                payload,
-            }))
+            Ok(LiveRead::Message(
+                monte_market_data::live_consume::NatsMessage {
+                    subject: "md.test.book".to_owned(),
+                    subscription_id: 1,
+                    reply: None,
+                    payload,
+                },
+            ))
         }
     }
 
@@ -559,16 +566,11 @@ fn shutdown_logs_pending_mode_changes() {
     let mut stats = ShadowLiveStats::default();
     runtime.runner.engine.take_mode_changes();
 
-    runtime
-        .runner
-        .engine
-        .strategy
-        .state
-        .set_mode(
-            StrategyMode::ReducePosition,
-            monte_strategy::ModeChangeCause::ControlCommand,
-            "set before the failure",
-        );
+    runtime.runner.engine.strategy.state.set_mode(
+        StrategyMode::ReducePosition,
+        monte_strategy::ModeChangeCause::ControlCommand,
+        "set before the failure",
+    );
     venue.state().failure = Some(ExecutionError::new("nonce moved under the venue"));
     between_messages(&mut runtime, &comms, &mut stats).unwrap_err();
 
@@ -698,7 +700,9 @@ fn markouts_mark_to_the_pnl_mark() {
     assert_eq!(at_fill, midpoint, "the configured midpoint");
 
     let strategy = config["strategy"].as_object_mut().unwrap();
-    strategy.remove("pnl_mark_signal").expect("a configured mark");
+    strategy
+        .remove("pnl_mark_signal")
+        .expect("a configured mark");
     let (bid, _, quantity, at_fill) = markout_at_fill(&config.to_string());
     let microprice = (2399.0 * 3.0 + 2402.0) / 4.0;
     assert_eq!(at_fill, quote_cents(quantity * (microprice - bid)), "unset");

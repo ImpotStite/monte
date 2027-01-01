@@ -171,8 +171,7 @@ impl FeeCaps {
 
     fn from_lookup_over(lookup: &Lookup, defaults: Self) -> Result<Self, EvmError> {
         let caps = Self {
-            max_fee_per_gas_wei: wei(MAX_FEE_PER_GAS_WEI, lookup)?
-                .or(defaults.max_fee_per_gas_wei),
+            max_fee_per_gas_wei: wei(MAX_FEE_PER_GAS_WEI, lookup)?.or(defaults.max_fee_per_gas_wei),
             max_priority_fee_per_gas_wei: wei(MAX_PRIORITY_FEE_PER_GAS_WEI, lookup)?
                 .or(defaults.max_priority_fee_per_gas_wei),
         };
@@ -416,7 +415,10 @@ mod tests {
         // Inflated gas price above default ceiling (500 gwei): clamped to ceiling, tip stays at 2 gwei.
         assert_eq!(
             fees(caps(None, None), 2_000 * gwei).current(),
-            (DEFAULT_MAX_FEE_PER_GAS_WEI, DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI)
+            (
+                DEFAULT_MAX_FEE_PER_GAS_WEI,
+                DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI
+            )
         );
         // Priority fee only: max_fee clamped between priority_fee and default ceiling.
         assert_eq!(fees(caps(None, Some(2)), 40).current(), (50, 2));
@@ -461,7 +463,11 @@ mod tests {
         assert!(caps(Some(1), Some(2)).validate().is_err());
         assert!(caps(Some(2), Some(2)).validate().is_ok());
         assert!(caps(None, Some(2)).validate().is_ok());
-        assert!(caps(None, Some(DEFAULT_MAX_FEE_PER_GAS_WEI)).validate().is_ok());
+        assert!(
+            caps(None, Some(DEFAULT_MAX_FEE_PER_GAS_WEI))
+                .validate()
+                .is_ok()
+        );
         assert!(
             caps(None, Some(DEFAULT_MAX_FEE_PER_GAS_WEI + 1))
                 .validate()
@@ -506,7 +512,10 @@ mod tests {
         server.join().unwrap();
         assert_eq!(
             fees.current(),
-            (DEFAULT_MAX_FEE_PER_GAS_WEI, DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI)
+            (
+                DEFAULT_MAX_FEE_PER_GAS_WEI,
+                DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI
+            )
         );
 
         // Unprefixed decimal string (100 gwei in decimal) is rejected instead of misparsed as hex.
@@ -531,7 +540,10 @@ mod tests {
         let gwei = 1_000_000_000_u64;
         let (url, server) = mock_rpc(vec![
             // Normal -> clamped (above 500 gwei default ceiling).
-            ("eth_gasPrice", json!({"result": "0xffffffffffffffffffffffff"})),
+            (
+                "eth_gasPrice",
+                json!({"result": "0xffffffffffffffffffffffff"}),
+            ),
             // Malformed (unprefixed decimal) -> keeps clamped value and clamped state.
             ("eth_gasPrice", json!({"result": "100000000000"})),
             // Zero -> keeps clamped value and clamped state.
@@ -657,11 +669,13 @@ mod tests {
                 "error leaked secret: {error}"
             );
         }
-        let http_lookup = |name: &str| {
-            Ok((name == "RPC_URL").then(|| "http://rpc.example.com".to_owned()))
-        };
+        let http_lookup =
+            |name: &str| Ok((name == "RPC_URL").then(|| "http://rpc.example.com".to_owned()));
         let http_err = rpc_url(&http_lookup).unwrap_err().to_string();
-        assert!(http_err.contains("https://"), "unexpected error: {http_err}");
+        assert!(
+            http_err.contains("https://"),
+            "unexpected error: {http_err}"
+        );
     }
 
     #[test]
@@ -692,12 +706,9 @@ mod tests {
             "https://PRIMARY.example.com:443/v2/key-b",
             "https://primary.example.com:8443/v2/key-b",
         ] {
-            let lookup = |name: &str| {
-                Ok((name == "RECONCILE_RPC_URL").then(|| same_host.to_owned()))
-            };
-            let err = reconcile_rpc_url(&lookup, primary)
-                .unwrap_err()
-                .to_string();
+            let lookup =
+                |name: &str| Ok((name == "RECONCILE_RPC_URL").then(|| same_host.to_owned()));
+            let err = reconcile_rpc_url(&lookup, primary).unwrap_err().to_string();
             assert!(
                 err.contains("independent") && !err.contains("key-b"),
                 "unexpected error for {same_host}: {err}"

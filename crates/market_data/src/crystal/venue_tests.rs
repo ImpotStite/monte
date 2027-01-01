@@ -77,10 +77,7 @@ fn orders_in_walk_range_catches_empty_gaps_inside_distance_and_ignores_deeper_or
     // asks up to tick 111 (distance=10 from best ask 101), finding orders only
     // at 100 and 101.
     let walk = WalkedBook {
-        orders: vec![
-            order(Side::Buy, 100, 1, 10),
-            order(Side::Sell, 101, 3, 15),
-        ],
+        orders: vec![order(Side::Buy, 100, 1, 10), order(Side::Sell, 101, 3, 15)],
         rules: rules.clone(),
         bid_min_tick: Some(90),
         ask_max_tick: Some(111),

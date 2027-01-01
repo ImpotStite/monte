@@ -26,16 +26,16 @@
 //!
 //! What a resync cannot undo is a trade: a consumer has already seen the
 //! abandoned block's trades, and no update retracts one.
+#[cfg(test)]
+use super::HeldMarkets;
 use super::engine::Engine;
 use super::live::LiveSink;
 use super::proposed_logs::ProposedBlock;
 use super::source::LogSource;
-#[cfg(test)]
-use super::HeldMarkets;
 use super::{BlockRef, MarketKey, OnchainVenue};
 use crate::evm_rpc::RpcLog;
-use monte_engine::MarketDataUpdate;
 use anyhow::Result;
+use monte_engine::MarketDataUpdate;
 use std::collections::BTreeMap;
 
 /// Heights of proposals kept waiting to apply. Proposals arrive about 2.5 a
@@ -376,7 +376,10 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
         }
         if engine.verify_generation() != self.last_verify_generation {
             self.last_verify_generation = engine.verify_generation();
-            self.resync(engine, "finalized book updated during boundary verification");
+            self.resync(
+                engine,
+                "finalized book updated during boundary verification",
+            );
             return Ok(());
         }
         let mut by_block: BTreeMap<u64, Vec<Forwarded>> = BTreeMap::new();

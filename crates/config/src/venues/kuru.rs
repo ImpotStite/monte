@@ -109,7 +109,11 @@ fn validate_kuru2_gas(venue: &KuruVenueConfig, direct: bool, errors: &mut Vec<Va
         _ => {}
     }
     if !direct {
-        for key in ["gas", "max_fee_per_gas_gwei", "max_priority_fee_per_gas_gwei"] {
+        for key in [
+            "gas",
+            "max_fee_per_gas_gwei",
+            "max_priority_fee_per_gas_gwei",
+        ] {
             if venue.params.contains_key(key) {
                 errors.push(ValidationError::new(
                     format!("venue.{key}"),

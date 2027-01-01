@@ -60,7 +60,11 @@ impl<'a> Ahead<'a> {
         }
     }
 
-    fn add(&mut self, command: &'a WorkerCommand, price: &impl Fn(&InternalOrderId) -> Option<f64>) {
+    fn add(
+        &mut self,
+        command: &'a WorkerCommand,
+        price: &impl Fn(&InternalOrderId) -> Option<f64>,
+    ) {
         self.any = true;
         match command {
             WorkerCommand::Submit(req) => {
@@ -111,7 +115,10 @@ impl<'a> Ahead<'a> {
 }
 
 pub(super) fn places_order(command: &WorkerCommand) -> bool {
-    matches!(command, WorkerCommand::Submit(_) | WorkerCommand::Replace(_))
+    matches!(
+        command,
+        WorkerCommand::Submit(_) | WorkerCommand::Replace(_)
+    )
 }
 
 /// Take the next request that can go out: the oldest cancel that waits for
@@ -180,7 +187,10 @@ mod tests {
         let mut in_flight = in_flight;
         let mut queue: VecDeque<_> = queued
             .into_iter()
-            .map(|command| Queued { command, received: 0 })
+            .map(|command| Queued {
+                command,
+                received: 0,
+            })
             .collect();
         let price = |id: &InternalOrderId| match id.as_str() {
             "bid" => Some(100.0),
@@ -221,7 +231,10 @@ mod tests {
             assert!(sent(vec![modify("bid", "b2", Side::Buy, 99.0)], vec![later]).is_empty());
         }
         assert_eq!(
-            sent(vec![], vec![submit("new", Side::Buy, 99.0), cancel("new", Side::Buy)]),
+            sent(
+                vec![],
+                vec![submit("new", Side::Buy, 99.0), cancel("new", Side::Buy)]
+            ),
             ["new"]
         );
         // An unsent request holds back a later one just the same.
@@ -282,7 +295,13 @@ mod tests {
     #[test]
     fn a_cancel_all_is_a_barrier() {
         let all = || WorkerCommand::CancelAll(vec![]);
-        let queued = || vec![submit("a", Side::Buy, 99.0), all(), cancel("old", Side::Buy)];
+        let queued = || {
+            vec![
+                submit("a", Side::Buy, 99.0),
+                all(),
+                cancel("old", Side::Buy),
+            ]
+        };
         assert_eq!(sent(vec![], queued()), ["a"]);
         assert_eq!(sent(vec![], vec![all(), cancel("old", Side::Buy)]), ["all"]);
         assert!(sent(vec![all()], vec![cancel("old", Side::Buy)]).is_empty());
@@ -299,7 +318,12 @@ mod tests {
         let orders: Vec<_> = (0..MAX_ORDERS_IN_FLIGHT)
             .map(|i| submit(&format!("s{i}"), Side::Buy, 99.0))
             .collect();
-        let cancels = (0..20).map(|i| cancel(&format!("c{i}"), Side::Buy)).collect();
-        assert_eq!(sent(orders, cancels).len(), MAX_IN_FLIGHT - MAX_ORDERS_IN_FLIGHT);
+        let cancels = (0..20)
+            .map(|i| cancel(&format!("c{i}"), Side::Buy))
+            .collect();
+        assert_eq!(
+            sent(orders, cancels).len(),
+            MAX_IN_FLIGHT - MAX_ORDERS_IN_FLIGHT
+        );
     }
 }

@@ -176,7 +176,9 @@ impl Read<'_> {
                     return Ok(None);
                 }
                 if let Some(total) = totals.get(&id) {
-                    snapshot.orders.push((id, Status::Closed(venue, Some(*total))));
+                    snapshot
+                        .orders
+                        .push((id, Status::Closed(venue, Some(*total))));
                 }
             } else if open {
                 snapshot.orders.push((id, Status::Open(venue)));

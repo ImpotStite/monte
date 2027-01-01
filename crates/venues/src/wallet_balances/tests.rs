@@ -313,15 +313,9 @@ fn okx_reads_spot_and_perp_balances_including_empty_pos() {
             {"instId": "ETH-USDT-SWAP", "pos": "10"}
         ]
     });
-    let perp = okx::parse_okx_perp_balances(
-        &perp_bal,
-        &perp_pos,
-        "BTC-USDT-SWAP",
-        "BTC",
-        "USDT",
-        0.01,
-    )
-    .unwrap();
+    let perp =
+        okx::parse_okx_perp_balances(&perp_bal, &perp_pos, "BTC-USDT-SWAP", "BTC", "USDT", 0.01)
+            .unwrap();
     assert_eq!(perp.len(), 2);
     assert_eq!(
         (
@@ -331,7 +325,10 @@ fn okx_reads_spot_and_perp_balances_including_empty_pos() {
         ),
         ("USDT", "1000.0", "deposited collateral")
     );
-    assert_eq!((perp[1].asset.as_str(), perp[1].kind.as_str()), ("BTC", "position"));
+    assert_eq!(
+        (perp[1].asset.as_str(), perp[1].kind.as_str()),
+        ("BTC", "position")
+    );
     assert!((perp[1].amount.parse::<f64>().unwrap() + 0.025).abs() < 1e-12);
 }
 

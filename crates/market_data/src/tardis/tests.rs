@@ -7,9 +7,7 @@ use crate::replay::fallback::missing_tardis_fallback_message;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use monte_core::{InstrumentId, Side};
-use monte_engine::{
-    LevelUpdate, MarketDataUpdatePayload, PublicTradeUpdate, SnapshotUpdate,
-};
+use monte_engine::{LevelUpdate, MarketDataUpdatePayload, PublicTradeUpdate, SnapshotUpdate};
 use monte_venues::tardis::{
     DEFINITION_SCHEMA_VERSION, MarketDefinition, MarketKind, TardisExchange,
 };
@@ -188,10 +186,19 @@ async fn backfill_and_replay_binance_with_bbo_overlay_and_trades() {
         }
     }
 
-    assert!(snapshot_count >= 2, "expected initial + periodic snapshot, got {snapshot_count}");
+    assert!(
+        snapshot_count >= 2,
+        "expected initial + periodic snapshot, got {snapshot_count}"
+    );
     assert!(saw_bbo_100_2, "expected BBO overlay at 100.2");
-    assert!(saw_reconcile_100_2_zero, "expected 100.2 reconciled to 0.0 when L2 caught up");
-    assert!(!saw_stale_100_6, "stale BBO at 100.6 should have been dropped");
+    assert!(
+        saw_reconcile_100_2_zero,
+        "expected 100.2 reconciled to 0.0 when L2 caught up"
+    );
+    assert!(
+        !saw_stale_100_6,
+        "stale BBO at 100.6 should have been dropped"
+    );
     assert!(saw_trade, "expected trade print");
 }
 
@@ -341,9 +348,7 @@ async fn gate_and_kucoin_futures_apply_contract_multipliers_and_upbit_replays() 
             &l2_csv,
         );
         write_gz(
-            &datasets_root.join(format!(
-                "{ex_str}/trades/2026/12/01/{tardis_symbol}.csv.gz"
-            )),
+            &datasets_root.join(format!("{ex_str}/trades/2026/12/01/{tardis_symbol}.csv.gz")),
             &trades_csv,
         );
 
@@ -400,7 +405,10 @@ async fn gate_and_kucoin_futures_apply_contract_multipliers_and_upbit_replays() 
                 }
             }
         }
-        assert!(checked_snap && checked_trade, "{instrument_str}: missing snap or trade");
+        assert!(
+            checked_snap && checked_trade,
+            "{instrument_str}: missing snap or trade"
+        );
     }
 }
 
@@ -421,7 +429,10 @@ async fn tier_b_fallback_splices_missing_segments_and_tracks_provenance() {
         "OKX.BTCUSDTP",
         "UPBIT.BTCKRW",
     ] {
-        assert!(allows_tardis_fallback(&InstrumentId::new(ok)), "{ok} should be allowed");
+        assert!(
+            allows_tardis_fallback(&InstrumentId::new(ok)),
+            "{ok} should be allowed"
+        );
     }
     for blocked in [
         "COINBASE.BTCUSD",
@@ -500,7 +511,10 @@ async fn tier_b_fallback_splices_missing_segments_and_tracks_provenance() {
         .unwrap();
     let packets: Vec<_> = stream.by_ref().collect();
     stream.take_error().unwrap();
-    assert!(!packets.is_empty(), "expected packets loaded from trds fallback");
+    assert!(
+        !packets.is_empty(),
+        "expected packets loaded from trds fallback"
+    );
 
     // Verify contract multiplier (0.01) was applied on fallback packets.
     let mut saw_scaled_snap = false;
@@ -515,7 +529,10 @@ async fn tier_b_fallback_splices_missing_segments_and_tracks_provenance() {
             }
         }
     }
-    assert!(saw_scaled_snap, "expected scaled 1.0 BTC snapshot from OKX trds fallback");
+    assert!(
+        saw_scaled_snap,
+        "expected scaled 1.0 BTC snapshot from OKX trds fallback"
+    );
 
     // Verify provenance coalesced all 3x 60s chunks into a single TardisFallback span.
     let prov = run.provenance();
@@ -821,7 +838,10 @@ async fn primary_to_tardis_to_primary_splice_preserves_monotonicity_book_and_pro
             let record = Value::Record(vec![
                 ("eventType".to_owned(), payload.event_type()),
                 ("sequenceNumber".to_owned(), Value::Long(offset_s)),
-                ("sourceSequence".to_owned(), Value::Union(0, Box::new(Value::Null))),
+                (
+                    "sourceSequence".to_owned(),
+                    Value::Union(0, Box::new(Value::Null)),
+                ),
                 (
                     "eventTimestampNs".to_owned(),
                     Value::Union(1, Box::new(Value::Long(ts))),
@@ -829,7 +849,10 @@ async fn primary_to_tardis_to_primary_splice_preserves_monotonicity_book_and_pro
                 ("timestampNs".to_owned(), Value::Long(ts)),
                 ("receivedTimestampNs".to_owned(), Value::Long(ts)),
                 ("market".to_owned(), Value::String("KRW-BTC".to_owned())),
-                ("symbol".to_owned(), Value::String("UPBIT.BTCKRW".to_owned())),
+                (
+                    "symbol".to_owned(),
+                    Value::String("UPBIT.BTCKRW".to_owned()),
+                ),
                 ("payload".to_owned(), payload.to_avro()),
             ]);
             writer.append(ts, record).unwrap();
@@ -924,7 +947,10 @@ async fn primary_to_tardis_to_primary_splice_preserves_monotonicity_book_and_pro
         }
     }
     assert!(saw_t60_seeded, "expected seeded boundary snapshot at t60");
-    assert!(saw_t120_primary, "expected resumed primary snapshot at >= t120");
+    assert!(
+        saw_t120_primary,
+        "expected resumed primary snapshot at >= t120"
+    );
 
     // 3) Provenance must contain all 3 spans in order (upfront probe must not swallow chunks).
     assert_eq!(
@@ -1023,7 +1049,10 @@ async fn mid_day_seed_snapshot_precedes_future_full_snapshot() {
         "expected seed snapshot at write_start_ns and full snapshot at +15s, got {snaps:?}"
     );
     assert_eq!(snaps[0], (write_start_ns as u64, 100.0));
-    assert_eq!(snaps[1], (((day_start_us + 15_000_000) * 1_000) as u64, 200.0));
+    assert_eq!(
+        snaps[1],
+        (((day_start_us + 15_000_000) * 1_000) as u64, 200.0)
+    );
 }
 
 #[tokio::test]

@@ -626,7 +626,8 @@ where
         // Keep one timer across attempts. Rotation must neither cancel an
         // in-flight handshake nor restart the delay after a failed attempt.
         let rotation = async {
-            let mut tick = skip_interval(Duration::from_millis(if cfg!(test) { 100 } else { 1_000 }));
+            let mut tick =
+                skip_interval(Duration::from_millis(if cfg!(test) { 100 } else { 1_000 }));
             loop {
                 tick.tick().await;
                 let now_ns = now_timestamp_ns()?;
@@ -666,7 +667,8 @@ mod tests {
     async fn an_unanswered_handshake_times_out() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
-        let connected = tokio::time::timeout(Duration::from_secs(10), connect_websocket(&url)).await;
+        let connected =
+            tokio::time::timeout(Duration::from_secs(10), connect_websocket(&url)).await;
         assert!(matches!(
             connected,
             Ok(Err(WsError::Io(error))) if error.kind() == io::ErrorKind::TimedOut
@@ -949,9 +951,15 @@ mod tests {
     /// A rate limit frees up by the minute, so quick retries would only use it up.
     #[test]
     fn a_rate_limited_reconnect_waits_longer() {
-        let mut reconnects = Reconnects { limit: 2, in_a_row: 0 };
+        let mut reconnects = Reconnects {
+            limit: 2,
+            in_a_row: 0,
+        };
         let limited = || anyhow::Error::new(RateLimited("too many messages".into()));
-        assert_eq!(reconnects.next_delay(limited(), false).unwrap(), RATE_LIMIT_DELAY);
+        assert_eq!(
+            reconnects.next_delay(limited(), false).unwrap(),
+            RATE_LIMIT_DELAY
+        );
         let lost = ConnectionLost("closed".into()).into();
         assert!(reconnects.next_delay(lost, false).unwrap() < RATE_LIMIT_DELAY);
         let error = reconnects.next_delay(limited(), false).unwrap_err();

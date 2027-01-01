@@ -12,8 +12,8 @@ use bigdecimal::{BigDecimal, RoundingMode};
 use monte_execution::RejectReason;
 use num_traits::ToPrimitive;
 use reqwest::{Client, Method, StatusCode};
-use serde::{Deserialize, Deserializer};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -93,7 +93,11 @@ pub struct PostOrderResponse {
     pub success: bool,
     #[serde(default)]
     pub error_msg: Option<String>,
-    #[serde(rename = "orderID", default, deserialize_with = "deserialize_null_default")]
+    #[serde(
+        rename = "orderID",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub order_id: String,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub status: String,
@@ -314,7 +318,10 @@ impl PolymarketRestClient {
         })
     }
 
-    pub(super) async fn fetch_taker_fee(&self, condition_id: &str) -> Result<TakerFeeCurve, String> {
+    pub(super) async fn fetch_taker_fee(
+        &self,
+        condition_id: &str,
+    ) -> Result<TakerFeeCurve, String> {
         let url = format!("{}/clob-markets/{condition_id}", self.base_url);
         let fees: ClobMarketFees = get_json(&self.http, "Polymarket", &url).await?;
         Ok(fees.fd.unwrap_or_default())
@@ -338,12 +345,11 @@ impl PolymarketRestClient {
 
     /// `DELETE /order`
     pub async fn cancel_order(&self, order_id: &str) -> Result<CancelOrdersResponse, RestError> {
-        let serialized = serde_json::to_string(&json!({ "orderID": order_id })).map_err(|e| {
-            RestError {
+        let serialized =
+            serde_json::to_string(&json!({ "orderID": order_id })).map_err(|e| RestError {
                 status: None,
                 message: format!("failed to serialize DELETE /order body: {e}"),
-            }
-        })?;
+            })?;
         self.send_json(Method::DELETE, "/order", None, Some(serialized))
             .await
     }
@@ -452,10 +458,12 @@ impl PolymarketRestClient {
             .await
         {
             Ok(val) if val.is_null() => Ok(None),
-            Ok(val) => serde_json::from_value(val).map(Some).map_err(|e| RestError {
-                status: None,
-                message: format!("failed to parse /data/order/{order_id}: {e}"),
-            }),
+            Ok(val) => serde_json::from_value(val)
+                .map(Some)
+                .map_err(|e| RestError {
+                    status: None,
+                    message: format!("failed to parse /data/order/{order_id}: {e}"),
+                }),
             Err(err) if err.status == Some(StatusCode::NOT_FOUND) => Ok(None),
             Err(err) => Err(err),
         }
@@ -658,12 +666,14 @@ fn extract_error_message(body: &str) -> String {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let msg = ["errorMsg", "error", "message"].into_iter().find_map(|key| {
-            val.get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
+        let msg = ["errorMsg", "error", "message"]
+            .into_iter()
+            .find_map(|key| {
+                val.get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
         match (code, msg) {
             (Some(c), Some(m)) if !m.eq_ignore_ascii_case(c) => {
                 return format!("{c}: {m}");
@@ -791,7 +801,10 @@ mod tests {
 
     #[test]
     fn complementary_prices_round_the_same_half_unit_fee_up() {
-        let fee = TakerFeeCurve { rate: 0.05, exponent: 1.0 };
+        let fee = TakerFeeCurve {
+            rate: 0.05,
+            exponent: 1.0,
+        };
         for price in ["0.23", "0.77"] {
             assert_eq!(fee.fee_quote(price, "5"), Some(0.04428));
         }
@@ -873,7 +886,10 @@ mod tests {
             RejectReason::PostOnlyWouldCross(_)
         ));
         assert!(matches!(
-            classify_submit_reject(Some(StatusCode::BAD_REQUEST), "price breaks minimum tick size"),
+            classify_submit_reject(
+                Some(StatusCode::BAD_REQUEST),
+                "price breaks minimum tick size"
+            ),
             RejectReason::InvalidPrice(_)
         ));
         assert!(matches!(
@@ -891,7 +907,10 @@ mod tests {
             RejectReason::BelowMinimumValue(_)
         ));
         assert!(matches!(
-            classify_submit_reject(Some(StatusCode::BAD_REQUEST), "not enough balance / allowance"),
+            classify_submit_reject(
+                Some(StatusCode::BAD_REQUEST),
+                "not enough balance / allowance"
+            ),
             RejectReason::VenueError(_)
         ));
         assert!(matches!(

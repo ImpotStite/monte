@@ -45,9 +45,9 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::sui::chain::retry::{Backoff, retry_with};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use crate::sui::chain::retry::{Backoff, retry_with};
 use serde_json::{Value, json};
 
 /// Sui's public mainnet GraphQL service.

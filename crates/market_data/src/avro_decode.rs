@@ -686,7 +686,8 @@ pub(crate) fn read_bytes<'de>(input: &mut &'de [u8]) -> DecodeResult<&'de [u8]> 
 #[inline(always)]
 pub(crate) fn read_str<'de>(input: &mut &'de [u8]) -> DecodeResult<&'de str> {
     let bytes = read_bytes(input)?;
-    std::str::from_utf8(bytes).map_err(|e| DecodeError(format!("invalid UTF-8 in Avro string: {e}")))
+    std::str::from_utf8(bytes)
+        .map_err(|e| DecodeError(format!("invalid UTF-8 in Avro string: {e}")))
 }
 
 /// The item count of the next array or map block; a negative count is
@@ -735,10 +736,7 @@ pub(crate) fn compile_skip(plan: &[Node], node: usize) -> SkipOp {
                 Node::Boolean => SkipOp::NullableFixed { null_idx, size: 1 },
                 Node::Float => SkipOp::NullableFixed { null_idx, size: 4 },
                 Node::Double => SkipOp::NullableFixed { null_idx, size: 8 },
-                Node::Fixed(n) => SkipOp::NullableFixed {
-                    null_idx,
-                    size: *n,
-                },
+                Node::Fixed(n) => SkipOp::NullableFixed { null_idx, size: *n },
                 Node::Int | Node::Long | Node::Enum(_) => SkipOp::NullableVarint { null_idx },
                 Node::Bytes | Node::String => SkipOp::NullableBytes { null_idx },
                 _ => SkipOp::Complex(node),

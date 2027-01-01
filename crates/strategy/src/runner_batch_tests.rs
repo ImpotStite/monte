@@ -599,11 +599,21 @@ fn failed_send_batch_reverts_unsent_orders_so_shutdown_cancels_them() {
 
     // Sent buy leg stays in flight; unsent sell leg is rolled back.
     assert_eq!(
-        runner.engine.order_manager.live_order(&buy_old).unwrap().status,
+        runner
+            .engine
+            .order_manager
+            .live_order(&buy_old)
+            .unwrap()
+            .status,
         OrderStatus::PendingCancel
     );
     assert_eq!(
-        runner.engine.order_manager.live_order(&buy_new).unwrap().status,
+        runner
+            .engine
+            .order_manager
+            .live_order(&buy_new)
+            .unwrap()
+            .status,
         OrderStatus::PendingSubmit
     );
     assert_eq!(
@@ -678,7 +688,12 @@ fn failed_shutdown_cancels_reverts_unsent_cancels_for_retry() {
     // First shutdown cancel fails (PartialVenue rejects sell); order must revert to Resting.
     assert!(runner.request_shutdown_cancels(3).is_err());
     assert_eq!(
-        runner.engine.order_manager.live_order(&sell_id).unwrap().status,
+        runner
+            .engine
+            .order_manager
+            .live_order(&sell_id)
+            .unwrap()
+            .status,
         OrderStatus::Resting
     );
 
@@ -688,7 +703,12 @@ fn failed_shutdown_cancels_reverts_unsent_cancels_for_retry() {
     assert_eq!(retry_cycle.order_requests.len(), 1);
     assert_eq!(retry_cycle.order_requests[0].internal_order_id(), &sell_id);
     assert_eq!(
-        runner.engine.order_manager.live_order(&sell_id).unwrap().status,
+        runner
+            .engine
+            .order_manager
+            .live_order(&sell_id)
+            .unwrap()
+            .status,
         OrderStatus::PendingCancel
     );
 }
@@ -928,22 +948,35 @@ fn pruned_fills_preserve_other_fills_in_the_same_poll_without_sending_orders() {
         .apply_intents([submit(Side::Buy), submit(Side::Sell)], now)
         .unwrap();
     assert!(manager.live_order(&old).is_none());
-    let fill = |timestamp, id: &InternalOrderId, fill_id: &str, side, quantity| OrderEvent::Filled {
-        timestamp,
-        internal_order_id: id.clone(),
-        fill_id: fill_id.to_owned(),
-        liquidity: monte_execution::FillLiquidity::Passive,
-        side,
-        price: 99.0,
-        quantity,
-        fee_quote: 0.0,
-        transaction_hash: None,
-        left_book: false,
-    };
+    let fill =
+        |timestamp, id: &InternalOrderId, fill_id: &str, side, quantity| OrderEvent::Filled {
+            timestamp,
+            internal_order_id: id.clone(),
+            fill_id: fill_id.to_owned(),
+            liquidity: monte_execution::FillLiquidity::Passive,
+            side,
+            price: 99.0,
+            quantity,
+            fee_quote: 0.0,
+            transaction_hash: None,
+            left_book: false,
+        };
     runner.venue.queued = [
-        fill(now + 1, live[0].internal_order_id(), "first", Side::Buy, 1.0),
+        fill(
+            now + 1,
+            live[0].internal_order_id(),
+            "first",
+            Side::Buy,
+            1.0,
+        ),
         fill(now + 2, &old, "late-a", Side::Buy, 2.0),
-        fill(now + 3, live[1].internal_order_id(), "last", Side::Sell, 3.0),
+        fill(
+            now + 3,
+            live[1].internal_order_id(),
+            "last",
+            Side::Sell,
+            3.0,
+        ),
         fill(now + 4, &old, "late-b", Side::Buy, 1.0),
     ]
     .into_iter()
@@ -1017,7 +1050,10 @@ fn pending_order_and_fill() -> (StrategyEngine, PartialVenue, InternalOrderId) {
                 transaction_hash: None,
                 left_book: false,
             },
-        ].into_iter().map(TimedOrderEvent::untimed).collect(),
+        ]
+        .into_iter()
+        .map(TimedOrderEvent::untimed)
+        .collect(),
         ..Default::default()
     };
     (engine, venue, id)

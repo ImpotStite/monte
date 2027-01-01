@@ -397,8 +397,9 @@ impl StrategyEngine {
             }
         }
 
-        let feed_indices =
-            FeedIndices::new(&market_data, |instrument| config.feed_requires_book(instrument));
+        let feed_indices = FeedIndices::new(&market_data, |instrument| {
+            config.feed_requires_book(instrument)
+        });
         let feeds_crossed = vec![false; market_data.feeds.len()];
         let own_resting_order_instruments = if options.feeds_show_own_orders {
             market_data.own_resting_order_instruments()
@@ -858,13 +859,11 @@ impl StrategyEngine {
         &mut self,
         timestamp: Timestamp,
     ) -> Result<StrategyEngineCycle, OrderManagerError> {
-        self.strategy
-            .state
-            .set_mode(
-                StrategyMode::Stopped,
-                ModeChangeCause::Shutdown,
-                "shutdown requested",
-            );
+        self.strategy.state.set_mode(
+            StrategyMode::Stopped,
+            ModeChangeCause::Shutdown,
+            "shutdown requested",
+        );
         self.cancel_all_open_orders(timestamp, ActionTriggerType::Shutdown)
     }
 
@@ -1120,7 +1119,8 @@ impl StrategyEngine {
         let mut last_fill: Option<OrderEvent> = None;
         let mut errors = Vec::new();
         for event in events {
-            let (cycle, actor_order_event) = match self.apply_order_event(event, fair_values, books) {
+            let (cycle, actor_order_event) = match self.apply_order_event(event, fair_values, books)
+            {
                 Ok(applied) => applied,
                 Err(error) => {
                     errors.push(error);
@@ -1277,13 +1277,11 @@ impl StrategyEngine {
                     OrderEvent::Rejected { reason, .. } => {
                         let action = policy.record_rejected_order(&order, reason, timestamp);
                         if let Some(stop_reason) = action.stop_reason {
-                            self.strategy
-                                .state
-                                .set_mode(
-                                    StrategyMode::Stopped,
-                                    ModeChangeCause::SubmitRejects,
-                                    stop_reason,
-                                );
+                            self.strategy.state.set_mode(
+                                StrategyMode::Stopped,
+                                ModeChangeCause::SubmitRejects,
+                                stop_reason,
+                            );
                         }
                     }
                     _ => {}
@@ -1296,13 +1294,11 @@ impl StrategyEngine {
                 timestamp,
                 already_stopped,
             ) {
-                self.strategy
-                    .state
-                    .set_mode(
-                        StrategyMode::Stopped,
-                        ModeChangeCause::RateLimited,
-                        stop_reason,
-                    );
+                self.strategy.state.set_mode(
+                    StrategyMode::Stopped,
+                    ModeChangeCause::RateLimited,
+                    stop_reason,
+                );
             }
             self.rate_limit_backoff
                 .release_after_order_event(timestamp, &self.order_manager);
@@ -1418,9 +1414,11 @@ impl StrategyEngine {
         let cycle_start = profile_start(self.profile.enabled());
         let prior_mode = self.strategy.state.mode;
         let (shared_marks, actor_valuation_changed, cached) = match &books {
-            CycleBooks::Shared { feeds, .. } => {
-                (feeds.marks, feeds.actor_valuation_changed, feeds.cached_metrics)
-            }
+            CycleBooks::Shared { feeds, .. } => (
+                feeds.marks,
+                feeds.actor_valuation_changed,
+                feeds.cached_metrics,
+            ),
             CycleBooks::Deferred => (None, None, None),
         };
         let pnl_mark_values = if shared_marks.is_some() {
@@ -1735,7 +1733,8 @@ impl StrategyEngine {
             let fair_values = self.signal_snapshots();
             if pnl_values_changed {
                 cycle.pnl_mark_values = self.pnl_mark_values_from(&fair_values);
-                self.strategy.update_minimum_marks(cycle.pnl_mark_values.as_ref());
+                self.strategy
+                    .update_minimum_marks(cycle.pnl_mark_values.as_ref());
             }
             if actor_values_changed && self.feeds_valid() {
                 let books = self.aggregate_books();
@@ -1776,7 +1775,8 @@ impl StrategyEngine {
         let cycle_start = profile_start(self.profile.enabled());
         let notifications = signal_notifications.as_slice();
         cycle.pnl_mark_values = self.pnl_mark_values_from(fair_values);
-        self.strategy.update_minimum_marks(cycle.pnl_mark_values.as_ref());
+        self.strategy
+            .update_minimum_marks(cycle.pnl_mark_values.as_ref());
         if feeds_valid {
             self.collect_signal_tail_actions_from(
                 timestamp,

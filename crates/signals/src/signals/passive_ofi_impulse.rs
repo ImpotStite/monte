@@ -1324,7 +1324,11 @@ mod tests {
 
         // Initial snapshot: mid = 100.0, band = [99.8, 100.2].
         // Depth in band: bid 99.9 * 10 = 999, ask 100.1 * 10 = 1001 => total = 2000.
-        let mut feed = seeded_feed(&graph, &[(99.9, 10.0), (99.0, 50.0)], &[(100.1, 10.0), (101.0, 50.0)]);
+        let mut feed = seeded_feed(
+            &graph,
+            &[(99.9, 10.0), (99.0, 50.0)],
+            &[(100.1, 10.0), (101.0, 50.0)],
+        );
         send_snapshot(&mut graph, &feed, 1);
         assert_signal_number_close(&graph, "PassiveOFIImpulse:notional", 0.0);
         assert_signal_number_close(&graph, "PassiveOFIImpulse:base", 0.0);
@@ -1414,7 +1418,11 @@ mod tests {
         )
         .expect("graph should build");
 
-        let mut feed = seeded_feed(&graph, &[(100.0, 10.0), (99.0, 25.0)], &[(102.0, 12.0), (103.0, 30.0)]);
+        let mut feed = seeded_feed(
+            &graph,
+            &[(100.0, 10.0), (99.0, 25.0)],
+            &[(102.0, 12.0), (103.0, 30.0)],
+        );
         send_snapshot(&mut graph, &feed, 1);
 
         // Bid steps UP to 101.0 (qty 7) => +7 (add).
@@ -1949,11 +1957,8 @@ mod tests {
             &SignalRegistry::with_builtins(),
         )
         .expect("band graph should build");
-        let mut band_feed = seeded_feed(
-            &band_graph,
-            &[(100.0, 5.0), (99.0, 10.0)],
-            &[(101.0, 10.0)],
-        );
+        let mut band_feed =
+            seeded_feed(&band_graph, &[(100.0, 5.0), (99.0, 10.0)], &[(101.0, 10.0)]);
         send_snapshot(&mut band_graph, &band_feed, 1);
         let crossing = TradeUpdate::new(2, Side::Sell, 99.0, 2.0);
         assert!(band_feed.apply_trade_impact(&crossing));

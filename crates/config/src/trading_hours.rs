@@ -2,9 +2,9 @@
 //! it may place orders. Wall-clock times in an IANA zone, not UTC offsets, so
 //! the window follows daylight saving time.
 
-use monte_core::Timestamp;
 use chrono::{DateTime, Datelike, Days, LocalResult, NaiveDate, NaiveTime, TimeZone};
 use chrono_tz::Tz;
+use monte_core::Timestamp;
 use serde::Deserialize;
 use std::fmt;
 

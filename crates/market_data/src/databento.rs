@@ -6,10 +6,6 @@ use crate::live_publish::{
 use crate::recorder_common::{ShutdownSignal, now_timestamp_ns};
 use crate::recorder_websocket::MAX_READY_FRAMES;
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
-use monte_core::{InstrumentId, Timestamp};
-use monte_engine::MarketDataUpdate;
-use monte_feed::TradeUpdate;
-use monte_venues::databento::BookSchema;
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Schema as AvroSchema};
 use backfill::BackfillApp;
@@ -17,7 +13,9 @@ use chrono::{DateTime, Datelike, Utc, Weekday};
 use config::{BackfillConfig, Config, MarketConfig, SymbolCheck, normalize_raw_symbol};
 use databento::{
     LiveClient,
-    dbn::{Cmbp1Msg, MboMsg, Mbp1Msg, Mbp10Msg, PitSymbolMap, SType, Schema as DbnSchema, TradeMsg},
+    dbn::{
+        Cmbp1Msg, MboMsg, Mbp1Msg, Mbp10Msg, PitSymbolMap, SType, Schema as DbnSchema, TradeMsg,
+    },
     live::Subscription,
 };
 use dotenvy::dotenv;
@@ -28,6 +26,10 @@ pub(crate) use mbo::{
     ArchivedMboSnapshot, ArchivedSnapshotOrder, ArchivedSnapshotSide, MboBookState, MboRecord,
 };
 use mbo::{SNAPSHOT_INTERVAL_NS, encode_snapshot_avro};
+use monte_core::{InstrumentId, Timestamp};
+use monte_engine::MarketDataUpdate;
+use monte_feed::TradeUpdate;
+use monte_venues::databento::BookSchema;
 use std::{collections::HashMap, path::PathBuf};
 use tokio::time::{Duration, Instant, interval, sleep_until};
 
@@ -495,9 +497,7 @@ impl MarketRuntime {
                 sequence_number,
                 emitted_live_snapshot: emitted_live,
             });
-        } else if emitted_snapshot
-            && let Some(pending) = &mut self.pending_snapshot
-        {
+        } else if emitted_snapshot && let Some(pending) = &mut self.pending_snapshot {
             pending.emitted_live_snapshot = true;
         }
         // The writer thread builds the row: this thread reads the next
@@ -554,10 +554,7 @@ impl MarketRuntime {
         Ok(())
     }
 
-    fn process_event(
-        &mut self,
-        event: &DatabentoEvent,
-    ) -> (Vec<LiveMarketDataUpdate>, bool, bool) {
+    fn process_event(&mut self, event: &DatabentoEvent) -> (Vec<LiveMarketDataUpdate>, bool, bool) {
         if let DatabentoPayload::Mbo {
             action,
             side,

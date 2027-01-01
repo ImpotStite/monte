@@ -9,9 +9,9 @@
 //! the order-entry worker and the wallet-balance poller ordered without
 //! sharing a lock.
 
+use crate::signing::hmac;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use crate::signing::hmac;
 use sha2::{Digest, Sha256, Sha512};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -93,7 +93,8 @@ mod tests {
     fn rest_signature_matches_kraken_reference_vector() {
         let secret = "kQH5HW/8p1uGOVjbgWA7FunAmGO8lsSUXNsu3eow76sz84Q18fWxnyRzBHCd3pd5nE9qa99HAZtuZuj6F1huXg==";
         let creds = KrakenCredentials::new("demo-key", secret).unwrap();
-        let body = "nonce=1616492376594&ordertype=limit&pair=XBTUSD&price=37500&type=buy&volume=1.25";
+        let body =
+            "nonce=1616492376594&ordertype=limit&pair=XBTUSD&price=37500&type=buy&volume=1.25";
         let sig = creds.sign("/0/private/AddOrder", 1616492376594, body);
         assert_eq!(
             sig,

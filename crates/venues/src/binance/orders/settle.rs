@@ -10,11 +10,7 @@ use monte_execution::ExecutionError;
 impl BinanceOrders {
     /// Apply trades fetched from `/api/v3/myTrades` or `/fapi/v1/userTrades`
     /// during reconnect recovery, deduplicating by trade ID.
-    pub(crate) fn settle_trades(
-        &mut self,
-        trades: &[RestTrade],
-        now_ns: Timestamp,
-    ) -> EventResult {
+    pub(crate) fn settle_trades(&mut self, trades: &[RestTrade], now_ns: Timestamp) -> EventResult {
         let mut events = self.settle_held_modifies(trades, now_ns)?;
         for trade in trades {
             if self
@@ -117,7 +113,9 @@ impl BinanceOrders {
         let applied = self.orders.get(internal_order_id).is_some_and(|parent| {
             orig_qty.is_some_and(|total| total != parent.live.quantity())
                 || price_ticks.is_some_and(|ticks| {
-                    parent.price_ticks.is_some_and(|parent_ticks| ticks != parent_ticks)
+                    parent
+                        .price_ticks
+                        .is_some_and(|parent_ticks| ticks != parent_ticks)
                 })
         });
         let (owner, events) = match self.in_flight_modify_child(internal_order_id) {

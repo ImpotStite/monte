@@ -1,10 +1,10 @@
+use anyhow::Result;
 use monte_config::StrategyConfig;
 use monte_core::{InstrumentId, OrderType, Side, TimeInForce};
 use monte_execution::OrderRequest;
 use monte_market_data::replay::{HistoricalMarketDataReader, HistoricalReplayRun};
 use monte_signals::SignalRegistry;
 use monte_strategy::{RuntimeBuildOptions, StrategyEngine, cancel_identifier_for_instrument};
-use anyhow::Result;
 use std::path::PathBuf;
 
 #[test]

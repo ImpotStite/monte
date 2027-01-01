@@ -75,7 +75,12 @@ mod tests {
     fn charges_gas_used_on_non_monad_chains_and_gas_limit_on_monad() {
         let monad = GasSpent::default();
         // 450,000 limit, 150,000 used (0x249f0), 10 gwei (0x2540be400).
-        monad.charge_for_chain(MONAD_CHAIN_ID, 450_000, Some("0x249f0"), Some("0x2540be400"));
+        monad.charge_for_chain(
+            MONAD_CHAIN_ID,
+            450_000,
+            Some("0x249f0"),
+            Some("0x2540be400"),
+        );
         assert_eq!(monad.wei(), 450_000 * 10_000_000_000);
 
         let testnet = GasSpent::default();

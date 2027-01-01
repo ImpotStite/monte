@@ -1,9 +1,9 @@
 use super::CrystalMarket;
+use anyhow::{Context, Result, ensure};
 use monte_engine::BookSnapshot;
 use monte_feed::FeedBookLevel;
 pub(crate) use monte_venues::evm::abi::event_topic_hex as topic;
 use monte_venues::evm::abi::function_selector_hex;
-use anyhow::{Context, Result, ensure};
 
 pub fn snapshot_call(market: &CrystalMarket) -> Result<String> {
     market.validate()?;

@@ -9,12 +9,7 @@ mod lighter;
 mod okx;
 
 use crate::atlas::balances::{check_atlas_owner, read_atlas_balances};
-use crate::evm::{
-    EvmError,
-    hex::parse_address,
-    market_definition::NATIVE_DECIMALS,
-    rpc::JsonRpc,
-};
+use crate::evm::{EvmError, hex::parse_address, market_definition::NATIVE_DECIMALS, rpc::JsonRpc};
 use num_bigint::{BigInt, BigUint};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -204,10 +199,13 @@ impl BalanceReader {
             BalanceSource::AftermathPerps(source) => {
                 crate::aftermath_perps::balances::read_aftermath_perps_balances(source)
             }
-            BalanceSource::Arcus { rest_url, account, market, instrument } => {
-                crate::arcus::read_balances(rest_url, account, market, instrument)
-                    .map_err(EvmError::new)
-            }
+            BalanceSource::Arcus {
+                rest_url,
+                account,
+                market,
+                instrument,
+            } => crate::arcus::read_balances(rest_url, account, market, instrument)
+                .map_err(EvmError::new),
             BalanceSource::EdgeX(account) => account.balances().map_err(EvmError::new),
             BalanceSource::Extended(params) => {
                 crate::extended::read_extended_wallet_balances(params).map_err(EvmError::new)
@@ -216,9 +214,7 @@ impl BalanceReader {
                 crate::polymarket::read_polymarket_wallet_balances(params).map_err(EvmError::new)
             }
             BalanceSource::Ondo(account) => account.balances().map_err(EvmError::new),
-            BalanceSource::Qfex(params) => {
-                crate::qfex::rest::read_wallet_balances_blocking(params)
-            }
+            BalanceSource::Qfex(params) => crate::qfex::rest::read_wallet_balances_blocking(params),
             BalanceSource::Kalshi(params) => {
                 crate::kalshi::fetch_kalshi_balances(params).map_err(EvmError::new)
             }

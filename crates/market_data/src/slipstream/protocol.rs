@@ -8,6 +8,7 @@ use super::store::{
     INCREMENTAL, SNAPSHOT, StoredSnapshot, from_stored_row, from_stored_snapshot, to_stored_row,
     to_stored_snapshot,
 };
+use crate::clmm::address_pool::{self, RecordedPool};
 use crate::clmm::pool::PoolState;
 use crate::clmm::venue::{ClmmPool, ClmmProtocol, check_expected_instrument};
 use crate::clmm::{ClmmMarket, EventContext, PoolChange};
@@ -18,7 +19,6 @@ use crate::univ3::store::StoredEvent;
 use anyhow::{Result, anyhow};
 use apache_avro::Schema;
 use monte_venues::slipstream::definition::{self, MarketDefinition};
-use crate::clmm::address_pool::{self, RecordedPool};
 use serde_json::Value as JsonValue;
 
 pub(crate) struct Slipstream;

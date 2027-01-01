@@ -67,7 +67,9 @@ impl Config {
         {
             None | Some("mainnet") => BasedNetwork::Mainnet,
             Some("testnet") => BasedNetwork::Testnet,
-            Some(other) => bail!("unsupported BASED_NETWORK {other:?}; expected mainnet or testnet"),
+            Some(other) => {
+                bail!("unsupported BASED_NETWORK {other:?}; expected mainnet or testnet")
+            }
         };
         let category = env_var_any(&["BASED_CATEGORY"])
             .map(|value| parse_category(&value))

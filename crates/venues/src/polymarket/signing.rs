@@ -16,7 +16,9 @@
 //!   URL-safe base64-decoded API secret and encodes the MAC as URL-safe base64.
 
 use crate::evm::abi::{Word, address_word, keccak_signature, uint_word};
-use crate::evm::eip712::{Eip712Domain, struct_hash, struct_hash_with_type_hash, typed_data_digest};
+use crate::evm::eip712::{
+    Eip712Domain, struct_hash, struct_hash_with_type_hash, typed_data_digest,
+};
 use crate::evm::signer::EvmLocalSigner;
 use crate::signing::hmac;
 use base64::Engine as _;
@@ -244,8 +246,8 @@ pub fn decimal_u256_to_word(raw: &str) -> Result<Word, String> {
     if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("invalid uint256 decimal {raw:?}"));
     }
-    let value = BigUint::from_str(trimmed)
-        .map_err(|e| format!("invalid uint256 decimal {raw:?}: {e}"))?;
+    let value =
+        BigUint::from_str(trimmed).map_err(|e| format!("invalid uint256 decimal {raw:?}: {e}"))?;
     let bytes = value.to_bytes_be();
     if bytes.len() > 32 {
         return Err(format!("uint256 overflow for {raw:?}"));
@@ -581,9 +583,14 @@ mod tests {
         let sig_get = l2_hmac_signature(secret, 1, "GET", "/", "").unwrap();
         assert_eq!(sig_get, "eHaylCwqRSOa2LFD77Nt_SaTpbsxzN8eTEI3LryhEj4=");
 
-        let sig_post =
-            l2_hmac_signature(secret, 1_000_000, "test-sign", "/orders", r#"{"hash":"0x123"}"#)
-                .unwrap();
+        let sig_post = l2_hmac_signature(
+            secret,
+            1_000_000,
+            "test-sign",
+            "/orders",
+            r#"{"hash":"0x123"}"#,
+        )
+        .unwrap();
         assert_eq!(sig_post, "4gJVbox-R6XlDK4nlaicig0_ANVL1qdcahiL8CXfXLM=");
     }
 
@@ -665,7 +672,10 @@ mod tests {
         );
         assert_eq!(
             signed_neg.signature,
-            sign_raw(raw_eip712(raw_domain("2", NEG_RISK_EXCHANGE_V2), raw_order_hash))
+            sign_raw(raw_eip712(
+                raw_domain("2", NEG_RISK_EXCHANGE_V2),
+                raw_order_hash
+            ))
         );
         assert_eq!(
             signed_v3.signature,
@@ -811,7 +821,10 @@ mod tests {
         ];
         assert_eq!(parse_builder_code(lower).unwrap(), expected);
         assert_eq!(parse_builder_code(upper_ws).unwrap(), expected);
-        assert_eq!(parse_builder_code(&format!("0x{}", "00".repeat(32))).unwrap(), [0u8; 32]);
+        assert_eq!(
+            parse_builder_code(&format!("0x{}", "00".repeat(32))).unwrap(),
+            [0u8; 32]
+        );
 
         for bad in [
             "",

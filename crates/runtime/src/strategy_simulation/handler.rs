@@ -208,7 +208,9 @@ impl SimulationReplayHandler {
         if let Some(fill) = &cycle.fill_record
             && let Some(category) = FillCategory::of_cycle(cycle, &self.runner.engine)
         {
-            self.runner.post_trade_sink.record_fill_category(fill, category);
+            self.runner
+                .post_trade_sink
+                .record_fill_category(fill, category);
         }
         self.runner.post_trade_sink.write_response_for_event(
             cycle.response_order_event.as_ref(),
@@ -719,7 +721,9 @@ impl SimulationStrategyCase {
         if let Some(fill) = &cycle.fill_record
             && let Some(category) = FillCategory::of_cycle(cycle, &self.runner.engine)
         {
-            self.runner.post_trade_sink.record_fill_category(fill, category);
+            self.runner
+                .post_trade_sink
+                .record_fill_category(fill, category);
         }
         self.runner.post_trade_sink.write_response_for_event(
             cycle.response_order_event.as_ref(),
@@ -821,7 +825,9 @@ pub(super) struct DeadlineWakeup {
 
 impl DeadlineWakeup {
     fn releases(&self, case: &SimulationStrategyCase) -> bool {
-        self.released.iter().any(|instrument| case.reads_feed(instrument))
+        self.released
+            .iter()
+            .any(|instrument| case.reads_feed(instrument))
     }
 }
 
@@ -908,7 +914,9 @@ impl CaseGroup {
         let traded_prices = TradedBookPrices::new(market_data, actor_instruments.iter());
         let valuation_batch = ValuationBatch::for_actors(
             market_data,
-            cases.iter().flat_map(|case| case.runner.engine.strategy.actors()),
+            cases
+                .iter()
+                .flat_map(|case| case.runner.engine.strategy.actors()),
         );
         let has_markouts = cases.iter().any(|case| case.markouts.is_some());
         Self {
@@ -1245,7 +1253,9 @@ impl CaseGroup {
             }
         }
         self.valuation_batch.capture(&shared.market_data);
-        let before = due.contains(&false).then(|| self.fair_value_snapshots(shared));
+        let before = due
+            .contains(&false)
+            .then(|| self.fair_value_snapshots(shared));
         self.due_cases = DueCases { due, before };
         Ok(true)
     }
@@ -1401,7 +1411,13 @@ impl CaseGroup {
             }
             // Every case sat out this event, so nothing changed.
             if !cycles.is_empty() {
-                self.record_strategy_cycles(shared, timestamp, &mut cycles, &fair_values, shared_marks);
+                self.record_strategy_cycles(
+                    shared,
+                    timestamp,
+                    &mut cycles,
+                    &fair_values,
+                    shared_marks,
+                );
             }
         } else {
             // Late signals still run for every case. An idle case's main cycle
@@ -1804,8 +1820,12 @@ impl CaseGroup {
     pub(super) fn cases_with_final_signals<'a>(
         &'a mut self,
         final_fair_values: &'a BTreeMap<SignalId, SignalSnapshot>,
-    ) -> impl Iterator<Item = (&'a mut SimulationStrategyCase, &'a BTreeMap<SignalId, SignalSnapshot>)>
-    {
+    ) -> impl Iterator<
+        Item = (
+            &'a mut SimulationStrategyCase,
+            &'a BTreeMap<SignalId, SignalSnapshot>,
+        ),
+    > {
         let deferred = &self.deferred;
         self.cases.iter_mut().map(move |case| {
             let seen = case.seen(deferred, final_fair_values);

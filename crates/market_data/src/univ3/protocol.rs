@@ -10,15 +10,15 @@ use super::store::{
     INCREMENTAL, SNAPSHOT, StoredEvent, StoredSnapshot, from_stored_event, from_stored_snapshot,
     to_stored_event, to_stored_snapshot,
 };
+use crate::clmm::address_pool::{self, RecordedPool};
 use crate::clmm::pool::PoolState;
 use crate::clmm::venue::{ClmmPool, ClmmProtocol, check_expected_instrument};
 use crate::clmm::{ClmmMarket, EventContext, PoolChange};
 use crate::evm_rpc::{EvmRpcClient, RpcLog};
 use crate::onchain::resolve::ResolveAt;
-use monte_venues::univ3::definition::{self, MarketDefinition};
 use anyhow::Result;
 use apache_avro::Schema;
-use crate::clmm::address_pool::{self, RecordedPool};
+use monte_venues::univ3::definition::{self, MarketDefinition};
 use serde_json::Value as JsonValue;
 
 pub(crate) struct Univ3;

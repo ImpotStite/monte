@@ -30,14 +30,14 @@ use super::contracts::{Deployment, Market, TradingAccount, account_from, market_
 use super::events::{CanceledOrder, FilledMakerOrders, PostedOrder, decode};
 use super::ids::order_side;
 use super::units::{raw_to_f64, snap_price, snap_size};
-use base64::Engine;
-use monte_core::Side;
 use crate::sui::exec::sui_sdk_types::{Argument, Command, Input};
 use crate::sui::exec::{
     Address, Execution, Executor, GasPaymentSource, GasSettings, GrpcTransport, Json,
     ProgrammableTransaction, Ptb, SimulateError, SubmitPolicy, Transaction, TransactionKind,
     Transport, ValidDuring, assemble, bcs,
 };
+use base64::Engine;
+use monte_core::Side;
 use std::str::FromStr;
 
 const DEFAULT_ENDPOINT: &str = "https://fullnode.mainnet.sui.io:443";

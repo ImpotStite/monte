@@ -143,7 +143,10 @@ pub(crate) struct WsTrade {
 impl WsTrade {
     fn details(&self) -> Result<(f64, f64, f64, Side), ExecutionError> {
         let price: f64 = self.price.parse().map_err(|err| {
-            ExecutionError::new(format!("invalid Extended trade price {:?}: {err}", self.price))
+            ExecutionError::new(format!(
+                "invalid Extended trade price {:?}: {err}",
+                self.price
+            ))
         })?;
         if !price.is_finite() || price <= 0.0 {
             return Err(ExecutionError::new(format!(
@@ -296,7 +299,9 @@ impl OrderTracker {
 
     /// Whether nothing has yet said that the venue took or refused the order.
     pub(super) fn is_unanswered(&self, id: &InternalOrderId) -> bool {
-        self.orders.get(id).is_some_and(|order| order.core.uncertain())
+        self.orders
+            .get(id)
+            .is_some_and(|order| order.core.uncertain())
     }
 
     /// Whether `trade` names only a venue order ID we have not seen. While a
@@ -331,7 +336,11 @@ impl OrderTracker {
         id: &InternalOrderId,
         venue_id: u64,
     ) -> Result<(), ExecutionError> {
-        if self.by_venue_id.get(&venue_id).is_some_and(|owner| owner != id) {
+        if self
+            .by_venue_id
+            .get(&venue_id)
+            .is_some_and(|owner| owner != id)
+        {
             return Err(ExecutionError::new("conflicting Extended venue order ID"));
         }
         if let Some(order) = self.orders.get_mut(id) {
@@ -356,9 +365,11 @@ impl OrderTracker {
     /// later request fails or the socket drops. Only a fresh read proves open.
     pub(super) fn remember_reports(&mut self, reports: Vec<WsOrder>) -> Result<(), ExecutionError> {
         self.index_snapshot(&reports)?;
-        self.pending_reports.extend(reports.into_iter().filter(|msg| {
-            msg.market == self.market && self.external_to_internal.contains_key(&msg.external_id)
-        }));
+        self.pending_reports
+            .extend(reports.into_iter().filter(|msg| {
+                msg.market == self.market
+                    && self.external_to_internal.contains_key(&msg.external_id)
+            }));
         Ok(())
     }
 
@@ -378,7 +389,10 @@ impl OrderTracker {
                 continue;
             };
             if order.venue_id.is_some_and(|old| old != msg.id)
-                || self.by_venue_id.get(&msg.id).is_some_and(|owner| owner != id)
+                || self
+                    .by_venue_id
+                    .get(&msg.id)
+                    .is_some_and(|owner| owner != id)
             {
                 return Err(ExecutionError::new("conflicting Extended venue order ID"));
             }
@@ -514,19 +528,25 @@ impl OrderTracker {
     }
 
     fn trade_owner(&self, trade: &WsTrade, side: Side) -> Result<&InternalOrderId, ExecutionError> {
-        let by_external = trade.external_order_id.as_ref()
+        let by_external = trade
+            .external_order_id
+            .as_ref()
             .and_then(|ext| self.external_to_internal.get(ext));
         let by_venue = self.by_venue_id.get(&trade.order_id);
-        let id = by_external.or(by_venue).ok_or_else(|| ExecutionError::new(format!(
-            "Extended fill {} for unknown order_id {} on {}",
-            trade.id, trade.order_id, trade.market
-        )))?;
+        let id = by_external.or(by_venue).ok_or_else(|| {
+            ExecutionError::new(format!(
+                "Extended fill {} for unknown order_id {} on {}",
+                trade.id, trade.order_id, trade.market
+            ))
+        })?;
         let order = &self.orders[id];
         if side != order.core.side
             || by_venue.is_some_and(|owner| owner != id)
             || order.venue_id.is_some_and(|venue| venue != trade.order_id)
         {
-            return Err(ExecutionError::new("conflicting Extended fill identity or side"));
+            return Err(ExecutionError::new(
+                "conflicting Extended fill identity or side",
+            ));
         }
         Ok(id)
     }

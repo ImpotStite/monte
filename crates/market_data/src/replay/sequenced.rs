@@ -26,7 +26,11 @@ pub(super) struct SequencedSource<'a> {
 
 impl<'a> SequencedSource<'a> {
     pub(super) fn single(directory: &'static str, venue: &'a str) -> Self {
-        Self { directory, venue, categories: &[""] }
+        Self {
+            directory,
+            venue,
+            categories: &[""],
+        }
     }
 
     pub(super) fn both(directory: &'static str, venue: &'a str) -> Self {

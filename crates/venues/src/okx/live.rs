@@ -31,9 +31,9 @@ use crate::resting_at_startup::{RestingAtStartup, RestingOrders, cancel_resting_
 use crate::worker::{
     COMMAND_CAPACITY, UntimedRequests, WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns,
 };
+use futures_util::StreamExt;
 use monte_core::InstrumentId;
 use monte_execution::{ExecutionError, OrderEvent};
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -532,7 +532,12 @@ pub(super) async fn open_session(
 ) -> Result<Socket, String> {
     let mut socket = connect(websocket_url).await?;
     let login = credentials.ws_login_message(&ws_timestamp_now());
-    within(HANDSHAKE_TIMEOUT, "OKX login send", send_json(&mut socket, &login)).await?;
+    within(
+        HANDSHAKE_TIMEOUT,
+        "OKX login send",
+        send_json(&mut socket, &login),
+    )
+    .await?;
     let reply = within(
         HANDSHAKE_TIMEOUT,
         "OKX login reply",
@@ -616,10 +621,7 @@ impl OkxRestClient {
         }
         let response = req.send().await.map_err(|e| format!("{what}: {e}"))?;
         let status = response.status();
-        let text = response
-            .text()
-            .await
-            .map_err(|e| format!("{what}: {e}"))?;
+        let text = response.text().await.map_err(|e| format!("{what}: {e}"))?;
         if !status.is_success() {
             return Err(format!("{what} HTTP {status}: {text}"));
         }
@@ -634,7 +636,9 @@ impl OkxRestClient {
 
     async fn post_private(&self, path: &str, body: &Value, what: &str) -> Result<Value, String> {
         let body_str = body.to_string();
-        let value = self.send_private("POST", path, Some(&body_str), what).await?;
+        let value = self
+            .send_private("POST", path, Some(&body_str), what)
+            .await?;
         check_okx_code(&value, what)?;
         Ok(value)
     }
@@ -679,7 +683,13 @@ impl OkxRestClient {
             .iter()
             .find(|i| i.inst_id == config.inst_id)
             .cloned()
-            .ok_or_else(|| format!("OKX lists no {} instrument {}", kind.inst_type(), config.inst_id))?;
+            .ok_or_else(|| {
+                format!(
+                    "OKX lists no {} instrument {}",
+                    kind.inst_type(),
+                    config.inst_id
+                )
+            })?;
         let listed = BTreeMap::from([(kind, parsed.data)]);
         let definitions = resolve(
             &[MarketId {
@@ -780,7 +790,11 @@ impl OkxRestClient {
     /// List ALL pending orders on the account (across all instruments).
     async fn all_pending_orders(&self) -> Result<Vec<(String, String)>, String> {
         let rows = self
-            .get_paginated("/api/v5/trade/orders-pending", "ordId", "OKX pending orders")
+            .get_paginated(
+                "/api/v5/trade/orders-pending",
+                "ordId",
+                "OKX pending orders",
+            )
             .await?;
         Ok(rows
             .iter()
@@ -906,7 +920,10 @@ impl OkxRestClient {
             return Ok(None);
         }
         check_okx_code(&value, "OKX order status")?;
-        Ok(value["data"].as_array().and_then(|arr| arr.first()).cloned())
+        Ok(value["data"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .cloned())
     }
 
     pub(super) async fn fills_for_order(

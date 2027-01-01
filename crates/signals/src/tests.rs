@@ -1123,7 +1123,12 @@ fn profiling_records_time_clock_callbacks_without_inflating_called_packets() {
     // Non-matching interval must not record a callback.
     let _ = graph.on_time_clock(1_000_000_000, &[500_000_000]);
     assert_eq!(graph.profile().time_clock_callbacks.count, 0);
-    assert!(!graph.profile().signals.contains_key(&SignalId::from("clock_probe")));
+    assert!(
+        !graph
+            .profile()
+            .signals
+            .contains_key(&SignalId::from("clock_probe"))
+    );
 
     // Matching interval records time_clock_callbacks without incrementing called_packets.
     let _ = graph.on_time_clock(2_000_000_000, &[1_000_000_000]);
@@ -1155,8 +1160,7 @@ fn profiling_counts_candles_but_not_clock_ticks_for_a_clock_dependent() {
         ),
     ];
     let new_graph = || {
-        let mut graph =
-            SignalGraph::from_configs(&configs, &time_clock_probe_registry()).unwrap();
+        let mut graph = SignalGraph::from_configs(&configs, &time_clock_probe_registry()).unwrap();
         graph.set_profiling_enabled(true);
         graph
     };
@@ -1212,12 +1216,24 @@ fn signals_declare_the_type_they_publish_and_pass_through_inputs_types() {
     };
     let graph = SignalGraph::from_configs(
         &[
-            signal_config("Constant:one", "Constant", vec![("value", Value::from(1.0))]),
+            signal_config(
+                "Constant:one",
+                "Constant",
+                vec![("value", Value::from(1.0))],
+            ),
             signal_config("Now:n", "Now", vec![]),
             attr("BlockchainAttr:block", "BlockchainAttr", "BlockNumber"),
             attr("BlockchainAttr:hash", "BlockchainAttr", "TransactionHash"),
-            attr("AggressorTradeImpulse:count", "AggressorTradeImpulse", "count"),
-            attr("AggressorTradeImpulse:key", "AggressorTradeImpulse", "aggressor_key"),
+            attr(
+                "AggressorTradeImpulse:count",
+                "AggressorTradeImpulse",
+                "count",
+            ),
+            attr(
+                "AggressorTradeImpulse:key",
+                "AggressorTradeImpulse",
+                "aggressor_key",
+            ),
             copy("PreviousPacket:number", "Constant:one"),
             copy("PreviousPacket:a", "Hold:hash"),
             signal_config(
@@ -1246,6 +1262,10 @@ fn signals_declare_the_type_they_publish_and_pass_through_inputs_types() {
         ("PreviousPacket:now", ValueType::Integer),
     ] {
         let index = graph.signal_index(&SignalId::from(id)).unwrap();
-        assert_eq!(graph.signal_value_type_by_index(index), Some(expected), "{id}");
+        assert_eq!(
+            graph.signal_value_type_by_index(index),
+            Some(expected),
+            "{id}"
+        );
     }
 }

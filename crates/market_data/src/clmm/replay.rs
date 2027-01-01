@@ -10,13 +10,13 @@ use super::venue::{
     read_snapshots, snapshot_root,
 };
 use crate::replay::continuation::ReplayContinuation;
+use crate::replay::mark_received;
 use crate::replay::onchain::{OnchainReplay, Seeded, load_packets};
 use crate::replay::recorded_markets::{RecordedMarket, recorded_market};
-use crate::replay::mark_received;
 use crate::replay::segments::Segments;
+use anyhow::{Context, Result, bail};
 use monte_core::{InstrumentId, Timestamp};
 use monte_engine::{MarketDataPacket, MarketDataUpdate};
-use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
 struct PoolReplay<P: ClmmProtocol> {
@@ -192,7 +192,9 @@ fn market<P: ClmmProtocol>(root: &Path, instrument: &InstrumentId) -> Result<P::
             return match recorded {
                 RecordedMarket::Definition(definition) => P::market(&definition),
                 RecordedMarket::Legacy(_) => {
-                    bail!("{venue} {instrument} has a sidecar, but every {venue} segment has a header")
+                    bail!(
+                        "{venue} {instrument} has a sidecar, but every {venue} segment has a header"
+                    )
                 }
             };
         }
@@ -206,7 +208,9 @@ fn market<P: ClmmProtocol>(root: &Path, instrument: &InstrumentId) -> Result<P::
             return match recorded {
                 RecordedMarket::Definition(definition) => P::market(&definition),
                 RecordedMarket::Legacy(_) => {
-                    bail!("{venue} {instrument} has a sidecar, but every {venue} segment has a header")
+                    bail!(
+                        "{venue} {instrument} has a sidecar, but every {venue} segment has a header"
+                    )
                 }
             };
         }

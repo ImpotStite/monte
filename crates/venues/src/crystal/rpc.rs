@@ -442,7 +442,9 @@ mod tests {
         );
         assert_eq!(strict.own.len(), 1);
         assert_eq!(strict.own[0].cloid, 3);
-        let foreign = strict.other_market.expect("strict mode reports other market");
+        let foreign = strict
+            .other_market
+            .expect("strict mode reports other market");
         assert!(foreign.message().contains("cloid 17"), "{foreign:?}");
 
         let sweep = partition_cloid_orders(

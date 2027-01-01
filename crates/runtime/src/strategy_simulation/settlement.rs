@@ -191,7 +191,12 @@ mod tests {
         cases: &[(f64, f64)],
         rows: &[(Timestamp, &str, Settlement)],
     ) -> Vec<SimulationSummary> {
-        hold_marking(name, cases, rows, &[(PT, "Midpoint:pt"), (YT, "Midpoint:yt")])
+        hold_marking(
+            name,
+            cases,
+            rows,
+            &[(PT, "Midpoint:pt"), (YT, "Midpoint:yt")],
+        )
     }
 
     /// [`hold`], with positions only on the instruments of `marked`, each
@@ -323,7 +328,10 @@ mod tests {
             let batch = hold_marking(NAME, &cases, &rows, &[(PT, "Midpoint:pt")]);
             for (case, summary) in cases.iter().zip(&batch) {
                 assert_eq!(summary.instr_stats[&PT.into()].ending_mark_price, price);
-                assert_eq!(&hold_marking(NAME, &[*case], &rows, &[(PT, "Midpoint:pt")])[0], summary);
+                assert_eq!(
+                    &hold_marking(NAME, &[*case], &rows, &[(PT, "Midpoint:pt")])[0],
+                    summary
+                );
             }
             assert!(batch[0].pnl * sign > 1.0, "{}", batch[0].pnl);
             assert_close(batch[0].pnl, -2.0 * batch[1].pnl);

@@ -1,11 +1,11 @@
+use anyhow::{Context, Result, bail};
+use dotenvy::dotenv;
 use monte_market_data::avro_files::{
     AvroFileWindow, ROW_TIMESTAMP_FIELDS, finalize_avro_file, first_avro_timestamp_ns,
     last_avro_timestamp_ns, parse_avro_file_name, recover_unfinalized_avro_file,
     require_segment_spool,
 };
 use monte_market_data::recorder_common::{AvroCodecChoice, env_var_any};
-use anyhow::{Context, Result, bail};
-use dotenvy::dotenv;
 use std::{
     collections::HashSet,
     env, fs,

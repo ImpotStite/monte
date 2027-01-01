@@ -14,7 +14,9 @@
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use monte_venues::sui::chain::retry::{Backoff, retry};
-use monte_venues::sui::chain::{CheckpointEvents, CheckpointFeed, EventStream, FeedError, FeedSource};
+use monte_venues::sui::chain::{
+    CheckpointEvents, CheckpointFeed, EventStream, FeedError, FeedSource,
+};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::future::Future;

@@ -14,6 +14,7 @@ use super::events::{DecodedRecord, Kuru2Event, LogContext, TradeFees};
 use super::passive::{PassiveDepth, passive_depth};
 use super::store::{StoredBand, StoredSide, StoredSnapshot, StoredSnapshotOrder};
 use crate::stale_orders::remove_stale_orders;
+use anyhow::{Context, Result};
 use monte_core::Side;
 use monte_engine::{BookSnapshot, Kuru2SourceEventType, Kuru2TradeOrderUpdate, MarketDataUpdate};
 use monte_feed::OrderKeyedBook;
@@ -23,7 +24,6 @@ use monte_feed::{
 use monte_venues::kuru2::packed::{
     BookRecord, BookRecordKind, PPS_DENOMINATOR, PassiveBand, TradeRecord,
 };
-use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashMap};
 
 /// Raw `(price, size)` levels, best first.

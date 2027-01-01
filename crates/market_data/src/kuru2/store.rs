@@ -10,14 +10,14 @@
 use super::events::{DecodedRecord, Kuru2Event};
 #[cfg(test)]
 use super::events::{LogContext, TradeFees};
+#[cfg(test)]
+use anyhow::bail;
+use anyhow::{Context, Result};
+use apache_avro::Schema;
 use monte_core::Side;
 use monte_venues::kuru2::packed::BookRecordKind;
 #[cfg(test)]
 use monte_venues::kuru2::packed::{BookRecord, Outcome, PassiveBand, TradeRecord};
-use anyhow::{Context, Result};
-#[cfg(test)]
-use anyhow::bail;
-use apache_avro::Schema;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},

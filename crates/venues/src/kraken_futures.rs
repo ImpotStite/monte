@@ -1,7 +1,7 @@
 //! Linear Kraken Futures perpetuals. Inverse and dated contracts have different units.
-pub use crate::kraken::live::futures::{balances, connect_live};
 pub use crate::kraken::MarketDefinition;
 use crate::kraken::VENUE;
+pub use crate::kraken::live::futures::{balances, connect_live};
 use serde::Deserialize;
 
 pub const REST: &str = "https://futures.kraken.com/derivatives/api/v3";

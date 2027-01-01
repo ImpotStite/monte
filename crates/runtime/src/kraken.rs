@@ -31,7 +31,10 @@ pub fn kraken_shutdown_grace(venue: &KrakenVenueConfig) -> Duration {
 /// environment variables configured on `venue_config`.
 pub fn kraken_credentials(venue_config: &VenueConfig) -> Result<KrakenCredentials, String> {
     let VenueConfig::Kraken(venue) = venue_config else {
-        return Err(format!("expected Kraken venue, got {}", venue_config.venue_type()));
+        return Err(format!(
+            "expected Kraken venue, got {}",
+            venue_config.venue_type()
+        ));
     };
     let api_key = strategy_key::from_env_named(venue.api_key_env())?;
     let api_secret = strategy_key::from_env_named(venue_config.private_key_env())?;

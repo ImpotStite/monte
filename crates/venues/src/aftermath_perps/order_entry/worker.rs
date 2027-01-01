@@ -11,12 +11,6 @@
 //! (`CheckpointFeed`).
 
 use super::adapter::{AftermathPerpsOrderEntry, Batch, Leg};
-use crate::worker::{
-    COMMAND_CAPACITY, Stamp, UntimedRequests, WorkerCommand, WorkerOutput, WorkerVenue,
-    now_timestamp_ns, reject_order_request,
-};
-use monte_core::{InternalOrderId, OrderType, TimeInForce};
-use monte_execution::{ExecutionError, OrderEvent, OrderRequest, RejectReason};
 use crate::sui::chain::{
     AftermathExecutedFeed, AftermathStreamConfig, CheckpointFeed, EventStream, FeedSource,
     SuiFeedMode, SuiLiveFeed,
@@ -25,6 +19,12 @@ use crate::sui::exec::{
     Address, AddressBalanceGas, Digest, Executor, GasLimits, Reconciled, Signer, SubmitError,
     SubmitPolicy, Transport, assemble_address_balance,
 };
+use crate::worker::{
+    COMMAND_CAPACITY, Stamp, UntimedRequests, WorkerCommand, WorkerOutput, WorkerVenue,
+    now_timestamp_ns, reject_order_request,
+};
+use monte_core::{InternalOrderId, OrderType, TimeInForce};
+use monte_execution::{ExecutionError, OrderEvent, OrderRequest, RejectReason};
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -728,9 +728,7 @@ async fn process_chunk<T: Transport, S: Signer>(
             output.emit_all(events);
         }
         Err(
-            err @ (SubmitError::Unsigned
-            | SubmitError::BadSignature(_)
-            | SubmitError::GasLimit(_)),
+            err @ (SubmitError::Unsigned | SubmitError::BadSignature(_) | SubmitError::GasLimit(_)),
         ) => {
             lease.release();
             let events = adapter.not_sent(&batch, &err.to_string(), reply_ts);
@@ -738,15 +736,7 @@ async fn process_chunk<T: Transport, S: Signer>(
         }
         Err(SubmitError::Ambiguous { digest, cause }) => {
             reconcile_ambiguous(
-                adapter,
-                executor,
-                &batch,
-                &tx,
-                lease,
-                &digest,
-                &cause,
-                settings,
-                output,
+                adapter, executor, &batch, &tx, lease, &digest, &cause, settings, output,
             )
             .await;
         }
@@ -817,19 +807,19 @@ mod tests {
     use crate::aftermath_perps::order_entry::calls::SessionEnd;
     use crate::aftermath_perps::order_entry::calls::testing as fixtures;
     use crate::aftermath_perps::order_entry::contracts::{CapabilityRole, Deployment};
-    use crate::aftermath_perps::order_entry::events::testing::{
-        canceled_order, posted_order,
-    };
+    use crate::aftermath_perps::order_entry::events::testing::{canceled_order, posted_order};
     use crate::aftermath_perps::order_entry::ids::order_id;
-    use crate::worker::{WriteTime, assert_sent_and_answered, wait_for_send_timings};
-    use monte_core::{ActorId, InstrumentId, Side, VenueOrderId};
-    use monte_execution::{CancelOrderRequest, ExecutionVenue, SubmitOrderRequest};
     use crate::sui::exec::rpc_proto::{
         Bcs, Event, ExecuteTransactionResponse, ExecutedTransaction, ExecutionStatus,
         GasCostSummary, SimulateTransactionResponse, TransactionEffects, TransactionEvents,
     };
     use crate::sui::exec::tonic::Status;
-    use crate::sui::exec::{Ed25519Signer, EpochInfo, ObjectInfo, SubmitPermit, Transaction, UserSignature};
+    use crate::sui::exec::{
+        Ed25519Signer, EpochInfo, ObjectInfo, SubmitPermit, Transaction, UserSignature,
+    };
+    use crate::worker::{WriteTime, assert_sent_and_answered, wait_for_send_timings};
+    use monte_core::{ActorId, InstrumentId, Side, VenueOrderId};
+    use monte_execution::{CancelOrderRequest, ExecutionVenue, SubmitOrderRequest};
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
@@ -1019,7 +1009,10 @@ mod tests {
                 ..
             }]
         ));
-        assert_eq!(wait_for_send_timings(&mut venue, 1, WriteTime::Unmeasured), vec![("o1".into(), false)]);
+        assert_eq!(
+            wait_for_send_timings(&mut venue, 1, WriteTime::Unmeasured),
+            vec![("o1".into(), false)]
+        );
         assert_eq!(*calls.lock().unwrap(), 0);
     }
 
@@ -1059,7 +1052,9 @@ mod tests {
         .unwrap();
 
         // Locally refused off-tick order + valid submit.
-        venue.submit(submit_req("bad-tick", 1.355625, 10.0)).unwrap();
+        venue
+            .submit(submit_req("bad-tick", 1.355625, 10.0))
+            .unwrap();
         venue.submit(submit_req("o1", 1.35, 10.0)).unwrap();
         let evs = wait_events(&mut venue, 2);
         assert!(evs.iter().any(|e| matches!(
@@ -1277,7 +1272,10 @@ mod tests {
                 .unwrap();
         venue.submit(submit_req("o1", 1.35, 10.0)).unwrap();
         let evs = wait_events(&mut venue, 1);
-        assert!(matches!(evs.as_slice(), [OrderEvent::Accepted { .. }]), "{evs:?}");
+        assert!(
+            matches!(evs.as_slice(), [OrderEvent::Accepted { .. }]),
+            "{evs:?}"
+        );
     }
 
     #[test]
@@ -1453,7 +1451,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(rejected_ioc2, "chunk 2 should be locally rejected as NotSent");
+        assert!(
+            rejected_ioc2,
+            "chunk 2 should be locally rejected as NotSent"
+        );
         assert_eq!(
             *execute_calls.lock().unwrap(),
             1,

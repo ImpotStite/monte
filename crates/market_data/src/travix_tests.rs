@@ -111,9 +111,9 @@ fn live_captured_snapshot_and_deltas_match_fnv1a64_checksum() {
             Some((trade_ms * 1_000_000) as u64)
         );
         match &trade_update.payload {
-            MarketDataUpdatePayload::PublicTrade(
-                monte_engine::PublicTradeUpdate::TradeUpdate(trade),
-            ) => {
+            MarketDataUpdatePayload::PublicTrade(monte_engine::PublicTradeUpdate::TradeUpdate(
+                trade,
+            )) => {
                 assert_eq!(trade.side, Side::Buy);
                 assert!((trade.price - 0.00656).abs() < 1e-12);
                 assert!((trade.size - 2610.0).abs() < 1e-12);

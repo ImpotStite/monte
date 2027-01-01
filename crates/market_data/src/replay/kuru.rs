@@ -11,10 +11,10 @@ use crate::kuru::normalize::{
     KuruBookEventKind, KuruBookState, KuruIncrementalAction, KuruOrderCanceledAction,
     KuruOrderCreatedAction, KuruRestingOrder, KuruTradeAction,
 };
+use anyhow::{Context, Result, anyhow};
 use monte_core::{InstrumentId, Side, Timestamp};
 use monte_engine::{KuruSourceEventType, MarketDataPacket};
 use monte_feed::BlockchainAttrs;
-use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 

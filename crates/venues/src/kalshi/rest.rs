@@ -399,8 +399,15 @@ impl KalshiRestClient {
         category: KalshiCategory,
         params: &KalshiCreateOrderParams<'_>,
         now_ns: fn() -> u64,
-    ) -> (Option<(u64, Option<u64>)>, Result<KalshiCreateOrderResponse, KalshiHttpError>) {
-        if params.post_only && params.time_in_force.eq_ignore_ascii_case("immediate_or_cancel") {
+    ) -> (
+        Option<(u64, Option<u64>)>,
+        Result<KalshiCreateOrderResponse, KalshiHttpError>,
+    ) {
+        if params.post_only
+            && params
+                .time_in_force
+                .eq_ignore_ascii_case("immediate_or_cancel")
+        {
             return (
                 None,
                 Err(KalshiHttpError {
@@ -446,12 +453,22 @@ impl KalshiRestClient {
         };
         let url = format!("{}{}", self.base_url, rel_path);
         let start_ts = now_ns();
-        let resp = match self.http.post(&url).headers(headers).json(&body).send().await {
+        let resp = match self
+            .http
+            .post(&url)
+            .headers(headers)
+            .json(&body)
+            .send()
+            .await
+        {
             Ok(r) => r,
             Err(e) => return (Some((start_ts, None)), Err(transport_err(e))),
         };
         let reply_ts = now_ns();
-        (Some((start_ts, Some(reply_ts))), parse_json_response(resp).await)
+        (
+            Some((start_ts, Some(reply_ts))),
+            parse_json_response(resp).await,
+        )
     }
 
     /// Cancel an existing order by `order_id`, returning its times as
@@ -464,7 +481,10 @@ impl KalshiRestClient {
         exchange_index: Option<i32>,
         subaccount: Option<u32>,
         now_ns: fn() -> u64,
-    ) -> (Option<(u64, Option<u64>)>, Result<KalshiCancelOrderResponse, KalshiHttpError>) {
+    ) -> (
+        Option<(u64, Option<u64>)>,
+        Result<KalshiCancelOrderResponse, KalshiHttpError>,
+    ) {
         let rel_path = match category {
             KalshiCategory::Event => format!("/portfolio/events/orders/{order_id}"),
             KalshiCategory::Perp => format!("/margin/orders/{order_id}"),
@@ -483,12 +503,22 @@ impl KalshiRestClient {
         query.push(("subaccount", subaccount.unwrap_or_default().to_string()));
         let url = format!("{}{}", self.base_url, rel_path);
         let start_ts = now_ns();
-        let resp = match self.http.delete(&url).headers(headers).query(&query).send().await {
+        let resp = match self
+            .http
+            .delete(&url)
+            .headers(headers)
+            .query(&query)
+            .send()
+            .await
+        {
             Ok(r) => r,
             Err(e) => return (Some((start_ts, None)), Err(transport_err(e))),
         };
         let reply_ts = now_ns();
-        (Some((start_ts, Some(reply_ts))), parse_json_response(resp).await)
+        (
+            Some((start_ts, Some(reply_ts))),
+            parse_json_response(resp).await,
+        )
     }
 
     /// Cancel an existing order by `order_id` (used for startup/shutdown sweeps).
@@ -513,7 +543,10 @@ impl KalshiRestClient {
         category: KalshiCategory,
         params: &KalshiAmendOrderParams<'_>,
         now_ns: fn() -> u64,
-    ) -> (Option<(u64, Option<u64>)>, Result<KalshiAmendOrderResponse, KalshiHttpError>) {
+    ) -> (
+        Option<(u64, Option<u64>)>,
+        Result<KalshiAmendOrderResponse, KalshiHttpError>,
+    ) {
         let rel_path = match category {
             KalshiCategory::Event => format!("/portfolio/events/orders/{}/amend", params.order_id),
             KalshiCategory::Perp => format!("/margin/orders/{}/amend", params.order_id),
@@ -534,7 +567,10 @@ impl KalshiRestClient {
                 KalshiCategory::Perp => None,
             },
         };
-        let query = [("subaccount", params.subaccount.unwrap_or_default().to_string())];
+        let query = [(
+            "subaccount",
+            params.subaccount.unwrap_or_default().to_string(),
+        )];
         let url = format!("{}{}", self.base_url, rel_path);
         let start_ts = now_ns();
         let resp = match self
@@ -550,7 +586,10 @@ impl KalshiRestClient {
             Err(e) => return (Some((start_ts, None)), Err(transport_err(e))),
         };
         let reply_ts = now_ns();
-        (Some((start_ts, Some(reply_ts))), parse_json_response(resp).await)
+        (
+            Some((start_ts, Some(reply_ts))),
+            parse_json_response(resp).await,
+        )
     }
 
     /// List all resting orders (paginated). When `ticker` is `None`, returns
@@ -686,10 +725,8 @@ impl KalshiRestClient {
         let mut cursors = std::collections::HashSet::new();
         loop {
             let headers = self.sign_headers("GET", rel_path)?;
-            let mut query: Vec<(&str, String)> = vec![
-                ("ticker", ticker.to_owned()),
-                ("limit", "200".to_owned()),
-            ];
+            let mut query: Vec<(&str, String)> =
+                vec![("ticker", ticker.to_owned()), ("limit", "200".to_owned())];
             if let Some(ts) = min_ts_secs {
                 query.push(("min_ts", ts.to_string()));
             }
@@ -725,10 +762,7 @@ impl KalshiRestClient {
                     .yes_price_dollars
                     .or(f.price)
                     .unwrap_or_else(|| "0.0000".to_owned());
-                let count = f
-                    .count_fp
-                    .or(f.count)
-                    .unwrap_or_else(|| "0.00".to_owned());
+                let count = f.count_fp.or(f.count).unwrap_or_else(|| "0.00".to_owned());
                 let fee_cost = f
                     .fee_cost
                     .as_deref()

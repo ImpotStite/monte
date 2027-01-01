@@ -223,7 +223,9 @@ mod tests {
                 ((*id).into(), activity.iter().map(at).collect())
             })
             .collect();
-        let activity = activity.iter().map(|(id, activity)| (id, activity.as_slice()));
+        let activity = activity
+            .iter()
+            .map(|(id, activity)| (id, activity.as_slice()));
         let summaries = order_quota_summaries(&specs, activity);
         assert_eq!(summaries.len(), 1);
         assert_eq!(
@@ -343,8 +345,16 @@ mod tests {
         }
         for (instrument, rate, expected) in [
             (DOGE, -1.0, "must be finite and not negative"),
-            ("LIGHTER.BTCUSDCP", 1.0, "is not a simulated instrument of LIGHTER"),
-            ("BYBIT.DOGEUSDTP", 1.0, "is not a simulated instrument of LIGHTER"),
+            (
+                "LIGHTER.BTCUSDCP",
+                1.0,
+                "is not a simulated instrument of LIGHTER",
+            ),
+            (
+                "BYBIT.DOGEUSDTP",
+                1.0,
+                "is not a simulated instrument of LIGHTER",
+            ),
         ] {
             let spec = json!({
                 "earned_per_quote": 1,
@@ -352,7 +362,10 @@ mod tests {
                 "price_quote": 0.0005
             });
             let error = error("LIGHTER", spec);
-            assert!(error.contains(instrument) && error.contains(expected), "{error}");
+            assert!(
+                error.contains(instrument) && error.contains(expected),
+                "{error}"
+            );
         }
         let none = order_quota_summaries(&BTreeMap::new(), std::iter::empty());
         assert_eq!(total_quota_cost(&none), None);

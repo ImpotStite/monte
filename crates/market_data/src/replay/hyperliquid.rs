@@ -3,10 +3,10 @@ mod direct;
 use super::continuation::ReplayContinuation;
 use super::segments::Segments;
 use crate::avro_files::{discover_avro_files, ensure_partition_covers_end};
+use anyhow::{Context, Result, anyhow};
 use monte_core::{InstrumentId, Side, Timestamp};
 use monte_engine::{BookSnapshot, MarketDataPacket, MarketDataUpdate};
 use monte_feed::{BookUpdate, FeedBookLevel, MultiLevelBookUpdate, TradeUpdate};
-use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -159,14 +159,19 @@ pub(crate) struct TradeUsers {
 struct HexBytes<const N: usize>(Option<[u8; N]>);
 
 impl<'de, const N: usize> Deserialize<'de> for HexBytes<N> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
         struct HexVisitor<const M: usize>;
         impl<const M: usize> serde::de::Visitor<'_> for HexVisitor<M> {
             type Value = HexBytes<M>;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("a hex string")
             }
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
                 Ok(HexBytes(super::parse_hex_bytes::<M>(v)))
             }
         }
@@ -175,7 +180,9 @@ impl<'de, const N: usize> Deserialize<'de> for HexBytes<N> {
 }
 
 impl<'de> Deserialize<'de> for TradeUsers {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
         struct UsersSeqVisitor;
         impl<'de> serde::de::Visitor<'de> for UsersSeqVisitor {
             type Value = TradeUsers;
@@ -203,7 +210,9 @@ impl<'de> Deserialize<'de> for TradeUsers {
     }
 }
 
-fn deserialize_opt_hex_32<'de, D>(deserializer: D) -> std::result::Result<Option<[u8; 32]>, D::Error>
+fn deserialize_opt_hex_32<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<[u8; 32]>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -375,8 +384,7 @@ impl HyperliquidBookState {
             self.last_bbo = None;
         }
         if let Some(ts) = venue_timestamp_ns {
-            self.last_book_venue_ts =
-                Some(self.last_book_venue_ts.map_or(ts, |last| last.max(ts)));
+            self.last_book_venue_ts = Some(self.last_book_venue_ts.map_or(ts, |last| last.max(ts)));
         }
     }
 
@@ -418,8 +426,7 @@ impl HyperliquidBookState {
             return false;
         }
         if let Some(ts) = venue_timestamp_ns {
-            self.last_book_venue_ts =
-                Some(self.last_book_venue_ts.map_or(ts, |last| last.max(ts)));
+            self.last_book_venue_ts = Some(self.last_book_venue_ts.map_or(ts, |last| last.max(ts)));
             self.last_bbo = Some(SavedBbo {
                 venue_ts: ts,
                 bid,
@@ -517,12 +524,14 @@ impl HyperliquidBookState {
                 let TradeUsers { buyer, seller } = users;
                 Ok(vec![MarketDataUpdate::public_trade_update(
                     instrument,
-                    monte_feed::PublicTradeUpdate::Hyperliquid(monte_feed::HyperliquidTradeUpdate {
-                        trade_update: TradeUpdate::new(timestamp, side, price, size),
-                        tx_hash,
-                        buyer,
-                        seller,
-                    }),
+                    monte_feed::PublicTradeUpdate::Hyperliquid(
+                        monte_feed::HyperliquidTradeUpdate {
+                            trade_update: TradeUpdate::new(timestamp, side, price, size),
+                            tx_hash,
+                            buyer,
+                            seller,
+                        },
+                    ),
                 )])
             }
         }
@@ -558,11 +567,7 @@ impl HyperliquidBookState {
         removed || before != qty_after
     }
 
-    fn clear_side_with_deltas(
-        &mut self,
-        side: Side,
-        deltas: Option<&mut Vec<BboDelta>>,
-    ) -> bool {
+    fn clear_side_with_deltas(&mut self, side: Side, deltas: Option<&mut Vec<BboDelta>>) -> bool {
         let levels = match side {
             Side::Buy => &mut self.bids,
             Side::Sell => &mut self.asks,
@@ -1007,11 +1012,17 @@ mod tests {
         assert_eq!(late.len(), 1);
         assert_eq!(book.l2_book_preserved_bbo_top, 1);
         assert_eq!(
-            book.bids.iter().map(|l| (l.price, l.size)).collect::<Vec<_>>(),
+            book.bids
+                .iter()
+                .map(|l| (l.price, l.size))
+                .collect::<Vec<_>>(),
             vec![(100.5, 5.0), (100.0, 10.0), (99.5, 20.0)]
         );
         assert_eq!(
-            book.asks.iter().map(|l| (l.price, l.size)).collect::<Vec<_>>(),
+            book.asks
+                .iter()
+                .map(|l| (l.price, l.size))
+                .collect::<Vec<_>>(),
             vec![(101.5, 5.0), (101.6, 15.0), (102.0, 25.0)]
         );
 
@@ -1089,11 +1100,17 @@ mod tests {
         assert_eq!(first_l2.len(), 1);
         assert_eq!(book.l2_book_preserved_bbo_top, 1);
         assert_eq!(
-            book.bids.iter().map(|l| (l.price, l.size)).collect::<Vec<_>>(),
+            book.bids
+                .iter()
+                .map(|l| (l.price, l.size))
+                .collect::<Vec<_>>(),
             vec![(100.5, 5.0), (100.0, 10.0), (99.5, 20.0)]
         );
         assert_eq!(
-            book.asks.iter().map(|l| (l.price, l.size)).collect::<Vec<_>>(),
+            book.asks
+                .iter()
+                .map(|l| (l.price, l.size))
+                .collect::<Vec<_>>(),
             vec![(101.5, 5.0), (102.0, 20.0)]
         );
     }
@@ -1325,7 +1342,10 @@ mod tests {
             inst.as_str(),
         );
         assert_eq!(live_pre.len(), 1);
-        assert!(matches!(live_pre[0], LiveMarketDataUpdate::BookSnapshot { .. }));
+        assert!(matches!(
+            live_pre[0],
+            LiveMarketDataUpdate::BookSnapshot { .. }
+        ));
 
         // l2Book seeds the state.
         let replay_l2 = replay_book
@@ -1468,7 +1488,10 @@ mod tests {
         assert!(negative_noop.is_empty());
     }
 
-    fn write_hyperliquid_avro(schema_json: &str, records: Vec<apache_avro::types::Value>) -> Vec<u8> {
+    fn write_hyperliquid_avro(
+        schema_json: &str,
+        records: Vec<apache_avro::types::Value>,
+    ) -> Vec<u8> {
         let schema = apache_avro::Schema::parse_str(schema_json).unwrap();
         let mut writer = apache_avro::Writer::new(&schema, Vec::new());
         for record in records {
@@ -1477,12 +1500,7 @@ mod tests {
         writer.into_inner().unwrap()
     }
 
-    fn trade_record(
-        seq: i64,
-        ts_ns: i64,
-        hash: &str,
-        users: &[&str],
-    ) -> apache_avro::types::Value {
+    fn trade_record(seq: i64, ts_ns: i64, hash: &str, users: &[&str]) -> apache_avro::types::Value {
         use apache_avro::types::Value;
         let payload = Value::Record(vec![
             ("side".into(), Value::Enum(1, "Buy".into())),
@@ -1492,12 +1510,7 @@ mod tests {
             ("tradeId".into(), Value::String(seq.to_string())),
             (
                 "users".into(),
-                Value::Array(
-                    users
-                        .iter()
-                        .map(|u| Value::String((*u).into()))
-                        .collect(),
-                ),
+                Value::Array(users.iter().map(|u| Value::String((*u).into())).collect()),
             ),
         ]);
         Value::Record(vec![

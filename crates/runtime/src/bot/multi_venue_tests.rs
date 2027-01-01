@@ -1,6 +1,6 @@
-use super::*;
 use super::kuru_live::KuruLiveSafetyVenue;
 use super::live::{between_messages, tests::quoting_strategy_runtime};
+use super::*;
 use monte_execution::{ExecutionLimits, FundingPayment, GuardedExecutionVenue};
 use std::sync::{Arc, Mutex};
 
@@ -614,7 +614,10 @@ fn arcus_venues_need_their_own_subaccount_and_api_key() {
     assert!(error.contains(&format!("arcus-{OWNER}-0")), "{error}");
     assert!(error.contains("Arcus (account_address)"), "{error}");
     let error = check(["A", "COPY_OF_A"], [0, 1]).unwrap_err();
-    assert!(error.contains("Arcus (MULTI_VENUE_ARCUS_COPY_OF_A)"), "{error}");
+    assert!(
+        error.contains("Arcus (MULTI_VENUE_ARCUS_COPY_OF_A)"),
+        "{error}"
+    );
 }
 
 /// Two Bitget perpetuals of one strategy whose API keys trade `uids`, on a fake
@@ -1010,7 +1013,11 @@ fn worker_venue_runs_shutdown_sweep_when_cancels_outlast_grace() {
     )
     .unwrap();
     let mut clean_runtime = LiveRuntime::new(
-        StrategyRunner::new(clean_engine, clean_multi, RuntimePostTradeSink::disconnected()),
+        StrategyRunner::new(
+            clean_engine,
+            clean_multi,
+            RuntimePostTradeSink::disconnected(),
+        ),
         &config,
         Duration::from_millis(25),
     )
@@ -1061,7 +1068,11 @@ fn worker_venue_runs_shutdown_sweep_when_cancels_outlast_grace() {
     )
     .unwrap();
     let mut panic_runtime = LiveRuntime::new(
-        StrategyRunner::new(panic_engine, panic_multi, RuntimePostTradeSink::disconnected()),
+        StrategyRunner::new(
+            panic_engine,
+            panic_multi,
+            RuntimePostTradeSink::disconnected(),
+        ),
         &config,
         Duration::from_millis(25),
     )
@@ -1115,7 +1126,11 @@ fn worker_venue_runs_shutdown_sweep_when_cancels_outlast_grace() {
     )
     .unwrap();
     let mut fatal_runtime = LiveRuntime::new(
-        StrategyRunner::new(fatal_engine, fatal_multi, RuntimePostTradeSink::disconnected()),
+        StrategyRunner::new(
+            fatal_engine,
+            fatal_multi,
+            RuntimePostTradeSink::disconnected(),
+        ),
         &config,
         Duration::from_millis(25),
     )

@@ -6,7 +6,6 @@ pub(crate) use direct::{check_databento_events, check_databento_snapshots};
 use super::continuation::ReplayContinuation;
 use super::recorded_markets::market_dir_name;
 use super::segments::Segments;
-use direct::read_snapshots_while;
 use crate::avro_files::{
     discover_avro_files, discover_avro_files_at_or_before, ensure_avro_files_cover_start,
     ensure_partition_covers_end,
@@ -14,11 +13,12 @@ use crate::avro_files::{
 use crate::databento::{
     ArchivedMboSnapshot, DatabentoTradeSideInferer, MboBookState, MboRecord, carries_trade,
 };
+use anyhow::{Context, Result, anyhow};
+use direct::read_snapshots_while;
 use monte_core::{InstrumentId, Side, Timestamp};
 use monte_engine::{BookSnapshot, MarketDataPacket, MarketDataUpdate};
 use monte_feed::{BookOrder, FeedBookLevel, TradeUpdate};
 use monte_venues::databento;
-use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -125,9 +125,9 @@ impl DatabentoHistoricalSource {
             None
         };
 
-        let event_read_start = seed_snapshot
-            .as_ref()
-            .map_or(start_ns_i64, |snap| snap.snapshot_timestamp_ns.min(start_ns_i64));
+        let event_read_start = seed_snapshot.as_ref().map_or(start_ns_i64, |snap| {
+            snap.snapshot_timestamp_ns.min(start_ns_i64)
+        });
         let require_start_coverage = seed_snapshot
             .as_ref()
             .map(|snap| snap.snapshot_timestamp_ns);
@@ -206,9 +206,9 @@ impl DatabentoHistoricalSource {
                 }
             }
             if let Ok(ts) = Timestamp::try_from(emit_ts) {
-                packets.push(MarketDataPacket::new(vec![MarketDataUpdate::book_snapshot(
-                    book.to_book_snapshot(ts, instrument.clone()),
-                )]));
+                packets.push(MarketDataPacket::new(vec![
+                    MarketDataUpdate::book_snapshot(book.to_book_snapshot(ts, instrument.clone())),
+                ]));
             }
         } else {
             replay_events = raw_events;

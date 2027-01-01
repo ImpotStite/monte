@@ -177,7 +177,10 @@ fn decode_row(row: ArchivedCanonicalEvent) -> Result<DecodedRow> {
     let updates =
         crate::live_consume::decode_wire_updates(&row.updates_json, &instrument, timestamp_ns)
             .with_context(|| {
-                format!("invalid updatesJson for external instrument {}", row.instrument)
+                format!(
+                    "invalid updatesJson for external instrument {}",
+                    row.instrument
+                )
             })?;
     let packet_timestamp_ns = if let Some(first) = updates.first() {
         let first_ts = first.timestamp();

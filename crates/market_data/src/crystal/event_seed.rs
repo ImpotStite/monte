@@ -3,8 +3,8 @@ use super::decode::bytes as abi_bytes;
 use super::event_book::{Rules, integer};
 use super::{CrystalConfig, CrystalMarket, snapshot_call};
 use crate::evm_rpc::EvmRpcClient;
-use monte_venues::evm::abi::function_selector_hex;
 use anyhow::{Context, Result, ensure};
+use monte_venues::evm::abi::function_selector_hex;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -135,7 +135,10 @@ fn decode_levels(
         previous = Some(price);
         result.insert(price, size);
     }
-    ensure!(result.contains_key(&start), "Crystal levels missing best level");
+    ensure!(
+        result.contains_key(&start),
+        "Crystal levels missing best level"
+    );
     Ok(result)
 }
 

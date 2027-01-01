@@ -18,9 +18,7 @@ use crate::local_book::LocalBook;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat};
 use monte_core::{InstrumentId, Timestamp};
-use monte_engine::{
-    LevelUpdate, MarketDataPacket, MarketDataUpdatePayload, SnapshotUpdate,
-};
+use monte_engine::{LevelUpdate, MarketDataPacket, MarketDataUpdatePayload, SnapshotUpdate};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -92,21 +90,9 @@ pub struct ReplaySourceSpan {
 /// `okex-swap` receive timestamps trail Tokyo live recordings by ~49.5 ms.
 pub fn get_tardis_colo_for_exchange(exchange: &str) -> Option<&'static str> {
     match exchange.trim().to_ascii_lowercase().as_str() {
-        "binance"
-        | "binance-futures"
-        | "bitget"
-        | "bitget-futures"
-        | "bybit"
-        | "bybit-spot"
-        | "gate"
-        | "gate-io"
-        | "gate-io-futures"
-        | "hyperliquid"
-        | "lighter"
-        | "okx"
-        | "okex"
-        | "okex-swap"
-        | "upbit" => Some("tok"),
+        "binance" | "binance-futures" | "bitget" | "bitget-futures" | "bybit" | "bybit-spot"
+        | "gate" | "gate-io" | "gate-io-futures" | "hyperliquid" | "lighter" | "okx" | "okex"
+        | "okex-swap" | "upbit" => Some("tok"),
         "coinbase" => Some("nova"),
         "kraken" | "polymarket" => Some("lon"),
         _ => None,
@@ -156,10 +142,7 @@ pub fn get_latency_between_ns(colo0: &str, colo1: &str) -> Option<i64> {
 ///
 /// Returns `None` if the instrument's venue has no known Tardis recording colo
 /// or `target_colo` is unknown.
-pub fn tardis_shift_ns_for_instrument(
-    instrument: &InstrumentId,
-    target_colo: &str,
-) -> Option<i64> {
+pub fn tardis_shift_ns_for_instrument(instrument: &InstrumentId, target_colo: &str) -> Option<i64> {
     let (venue, _) = instrument.as_str().split_once('.')?;
     let tardis_colo = get_tardis_colo_for_exchange(venue)?;
     get_latency_between_ns(tardis_colo, target_colo)
@@ -371,11 +354,7 @@ fn shift_to_tardis_ns(ts_ns: i64, shift_ns: i64) -> i64 {
     ts_ns.saturating_sub(shift_ns).max(0)
 }
 
-fn merged_intervals(
-    files: &[PathBuf],
-    start_i64: i64,
-    end_i64: i64,
-) -> Vec<(i64, i64)> {
+fn merged_intervals(files: &[PathBuf], start_i64: i64, end_i64: i64) -> Vec<(i64, i64)> {
     let mut intervals: Vec<(i64, i64)> = Vec::new();
     for path in files {
         let Some(file) = parse_avro_file_name(path) else {

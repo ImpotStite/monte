@@ -39,7 +39,8 @@ fn spec(format: &str, attr: &str) -> String {
 }
 
 fn run(args: &[&str]) -> Result<()> {
-    let market_data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/market_data");
+    let market_data =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/market_data");
     let args = args
         .iter()
         .copied()
@@ -85,7 +86,15 @@ fn assert_npy_holds_the_csv_cells(attr: &str) {
     for spec_attr in ["TransactionHash", attr] {
         fs::write(&spec_path, spec("csv", spec_attr)).unwrap();
         // The flag overrides the spec.
-        run(&["--spec", spec_arg, "--output-path", npy_arg, "--format", "npy"]).unwrap();
+        run(&[
+            "--spec",
+            spec_arg,
+            "--output-path",
+            npy_arg,
+            "--format",
+            "npy",
+        ])
+        .unwrap();
     }
     run(&["--spec", spec_arg, "--output-path", csv_arg]).unwrap();
 
@@ -94,13 +103,25 @@ fn assert_npy_holds_the_csv_cells(attr: &str) {
     let header: Vec<_> = lines.next().unwrap().split(',').collect();
     let columns: Vec<serde_json::Value> =
         serde_json::from_slice(&fs::read(npy_path.join(NAMES_FILENAME)).unwrap()).unwrap();
-    let names: Vec<_> = columns.iter().map(|c| c["name"].as_str().unwrap()).collect();
-    let types: Vec<_> = columns.iter().map(|c| c["type"].as_str().unwrap()).collect();
+    let names: Vec<_> = columns
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    let types: Vec<_> = columns
+        .iter()
+        .map(|c| c["type"].as_str().unwrap())
+        .collect();
     assert_eq!(names, header[1..]);
-    let attr_type = if attr == "BlockNumber" { "integer" } else { "text" };
+    let attr_type = if attr == "BlockNumber" {
+        "integer"
+    } else {
+        "text"
+    };
     assert_eq!(
         types,
-        ["number", "number", "integer", attr_type, "number", "number", "number", attr_type]
+        [
+            "number", "number", "integer", attr_type, "number", "number", "number", attr_type
+        ]
     );
     let count = |kind| types.iter().filter(|t| **t == kind).count();
     let (integers, text) = (count("integer"), count("text"));
@@ -110,15 +131,26 @@ fn assert_npy_holds_the_csv_cells(attr: &str) {
     assert!(rows.len() > 60);
     let read = |name: &str, descr, shape: String| read_npy(&npy_path.join(name), descr, &shape);
     let matrix = |width| format!("({}, {width})", rows.len());
-    let ts = cells(&read(TIMESTAMPS_FILENAME, "<u8", format!("({},)", rows.len())));
+    let ts = cells(&read(
+        TIMESTAMPS_FILENAME,
+        "<u8",
+        format!("({},)", rows.len()),
+    ));
     let mut values = cells(&read(VALUES_FILENAME, "<f8", matrix(width))).into_iter();
     let mut exact = cells(&read(INTEGERS_FILENAME, "<i8", matrix(integers))).into_iter();
     let (mut indices, strings) = if text > 0 {
         let [indices, offsets, bytes] = TEXT_FILENAMES;
         let indices = cells(&read(indices, "<i8", matrix(text)));
-        let max = indices.iter().map(|i| i64::from_le_bytes(*i)).max().unwrap();
+        let max = indices
+            .iter()
+            .map(|i| i64::from_le_bytes(*i))
+            .max()
+            .unwrap();
         let offsets = cells(&read(offsets, "<u8", format!("({},)", max + 2)));
-        let ends: Vec<_> = offsets.iter().map(|o| u64::from_le_bytes(*o) as usize).collect();
+        let ends: Vec<_> = offsets
+            .iter()
+            .map(|o| u64::from_le_bytes(*o) as usize)
+            .collect();
         let bytes = read(bytes, "|u1", format!("({},)", ends.last().unwrap()));
         let strings: Vec<_> = ends
             .windows(2)
@@ -136,7 +168,9 @@ fn assert_npy_holds_the_csv_cells(attr: &str) {
         for (cell, kind) in row[1..].iter().zip(&types) {
             let text = if *kind == "text" {
                 let index = i64::from_le_bytes(indices.next().unwrap());
-                usize::try_from(index).ok().map(|index| strings[index].clone())
+                usize::try_from(index)
+                    .ok()
+                    .map(|index| strings[index].clone())
             } else {
                 let value = f64::from_le_bytes(values.next().unwrap());
                 let number = crate::formatting::format_signal_value(&SignalValue::Number(value));
@@ -173,8 +207,13 @@ fn shared_replay_writes_each_spec_in_its_own_format() {
     let (csv_spec, npy_spec) = (path("csv.json"), path("npy.json"));
     run(&["--spec", &npy_spec, "--output-path", &path("alone")]).unwrap();
     run(&[
-        "--spec", &csv_spec, "--output-path", &path("a.csv"),
-        "--also-sample", &npy_spec, &path("b"),
+        "--spec",
+        &csv_spec,
+        "--output-path",
+        &path("a.csv"),
+        "--also-sample",
+        &npy_spec,
+        &path("b"),
     ])
     .unwrap();
     assert!(dir.join("a.csv").is_file());
@@ -194,8 +233,13 @@ fn shared_replay_writes_each_spec_in_its_own_format() {
         let csv = dir.join("b").join(name);
         fs::write(&csv, "original").unwrap();
         let error = run(&[
-            "--spec", &csv_spec, "--output-path", csv.to_str().unwrap(),
-            "--also-sample", &npy_spec, &path("b"),
+            "--spec",
+            &csv_spec,
+            "--output-path",
+            csv.to_str().unwrap(),
+            "--also-sample",
+            &npy_spec,
+            &path("b"),
         ])
         .unwrap_err();
         assert!(error.to_string().contains("duplicate"), "{error:#}");
@@ -203,15 +247,27 @@ fn shared_replay_writes_each_spec_in_its_own_format() {
     }
     // --format applies to every spec, and one directory cannot hold two outputs.
     run(&[
-        "--spec", &csv_spec, "--output-path", &path("c"), "--format", "npy",
-        "--also-sample", &csv_spec, &path("d"),
+        "--spec",
+        &csv_spec,
+        "--output-path",
+        &path("c"),
+        "--format",
+        "npy",
+        "--also-sample",
+        &csv_spec,
+        &path("d"),
     ])
     .unwrap();
     assert!(dir.join("c").join(NAMES_FILENAME).is_file());
     assert!(dir.join("d").join(NAMES_FILENAME).is_file());
     let error = run(&[
-        "--spec", &npy_spec, "--output-path", &path("e"),
-        "--also-sample", &npy_spec, &path("e"),
+        "--spec",
+        &npy_spec,
+        "--output-path",
+        &path("e"),
+        "--also-sample",
+        &npy_spec,
+        &path("e"),
     ])
     .unwrap_err();
     assert!(error.to_string().contains("duplicate"), "{error:#}");

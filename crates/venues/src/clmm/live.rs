@@ -1,16 +1,12 @@
 //! Shared RPC connection, startup resting-order sweep, and worker spawning
 //! for Uniswap v3 and v4 live order entry across supported EVM chains.
 
-use super::abi::{
-    ClmmTarget, decode_active_order_ids, encode_active_order_ids, encode_cancel_all,
-};
+use super::abi::{ClmmTarget, decode_active_order_ids, encode_active_order_ids, encode_cancel_all};
 use super::venue::{ClmmExecutionVenue, ClmmPoolParams};
 use crate::evm::fees::FeeCaps;
 use crate::evm::hex::address_hex;
 use crate::evm::live::{LiveSettings, spawn_live_venue};
-use crate::evm::transport::{
-    ChainTransport, LogTopics, RpcTransport, RpcTransportConfig,
-};
+use crate::evm::transport::{ChainTransport, LogTopics, RpcTransport, RpcTransportConfig};
 use crate::resting_at_startup::{
     RestingAtStartup, RestingOrders, cancel_resting, cancel_resting_at_startup,
 };
@@ -110,8 +106,8 @@ pub fn connect_clmm_venue(
     }
 
     let target_for_sweep = params.target.clone();
-    let venue = ClmmExecutionVenue::new(transport, params)?.with_fatal_sweep(Box::new(
-        move |venue| {
+    let venue =
+        ClmmExecutionVenue::new(transport, params)?.with_fatal_sweep(Box::new(move |venue| {
             venue.transport_mut().sweep_after_fatal(|transport| {
                 let mut sweep = ClmmStartupSweep {
                     transport,
@@ -120,8 +116,7 @@ pub fn connect_clmm_venue(
                 };
                 cancel_resting(&mut sweep, venue_name, "fatal error")
             })
-        },
-    ));
+        }));
     Ok(venue)
 }
 

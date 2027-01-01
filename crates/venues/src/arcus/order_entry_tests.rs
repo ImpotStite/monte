@@ -61,7 +61,11 @@ fn order(id: &str) -> SubmitOrderRequest {
 }
 
 fn ioc(id: &str) -> SubmitOrderRequest {
-    SubmitOrderRequest { time_in_force: TimeInForce::Ioc, post_only: false, ..order(id) }
+    SubmitOrderRequest {
+        time_in_force: TimeInForce::Ioc,
+        post_only: false,
+        ..order(id)
+    }
 }
 
 fn cancel(id: &str) -> CancelOrderRequest {
@@ -84,8 +88,15 @@ fn brief(event: &OrderEvent) -> String {
         OrderEvent::Expired { .. } => format!("expired {id}"),
         OrderEvent::CancelAccepted { .. } => format!("canceled {id}"),
         OrderEvent::CancelRejected { .. } => format!("cancel-rejected {id}"),
-        OrderEvent::Filled { quantity, left_book, .. } => {
-            format!("filled {id} {quantity}{}", if *left_book { " done" } else { "" })
+        OrderEvent::Filled {
+            quantity,
+            left_book,
+            ..
+        } => {
+            format!(
+                "filled {id} {quantity}{}",
+                if *left_book { " done" } else { "" }
+            )
         }
         other => format!("{other:?}"),
     }
@@ -94,7 +105,11 @@ fn brief(event: &OrderEvent) -> String {
 #[track_caller]
 fn next(worker: &mut WorkerVenue, expected: &[&str]) -> Vec<OrderEvent> {
     let events = wait_for_events(worker, |events| events.len() >= expected.len());
-    assert_eq!(events.iter().map(brief).collect::<Vec<_>>(), expected, "{events:?}");
+    assert_eq!(
+        events.iter().map(brief).collect::<Vec<_>>(),
+        expected,
+        "{events:?}"
+    );
     events
 }
 
@@ -156,7 +171,9 @@ fn startup_cancels_resting_orders_and_reads_the_position() {
     let mut venue = Venue::default();
     let old = venue.open_order("old", 1);
     venue.fill(old, 0.001, "MAKER");
-    venue.funding.push(json!({"marketId": 1, "payment": "1", "time": 5}));
+    venue
+        .funding
+        .push(json!({"marketId": 1, "payment": "1", "time": 5}));
     let id = venue.orders[old].id.clone();
     let (server, worker, startup) = connect_to(venue, Duration::from_secs(5));
     assert_eq!(startup.starting_position, 0.001);
@@ -176,15 +193,30 @@ fn startup_refuses_what_it_cannot_trade() {
     let mut other_market = Venue::default();
     other_market.open_order("other", 2);
     assert!(refusal(other_market).contains("other markets"));
-    let revoked = Venue { key_status: "REVOKED", ..Venue::default() };
+    let revoked = Venue {
+        key_status: "REVOKED",
+        ..Venue::default()
+    };
     assert!(refusal(revoked).contains("REVOKED"));
-    let another = Venue { key_index: 3, ..Venue::default() };
+    let another = Venue {
+        key_index: 3,
+        ..Venue::default()
+    };
     assert!(refusal(another).contains("account index"));
-    let expiring = Venue { key_expires_ms: now_us() / 1_000 + 60_000, ..Venue::default() };
+    let expiring = Venue {
+        key_expires_ms: now_us() / 1_000 + 60_000,
+        ..Venue::default()
+    };
     assert!(refusal(expiring).contains("expires"));
-    let skewed = Venue { clock_offset_ns: -7_000_000_000, ..Venue::default() };
+    let skewed = Venue {
+        clock_offset_ns: -7_000_000_000,
+        ..Venue::default()
+    };
     assert!(refusal(skewed).contains("clock"));
-    let unarmed = Venue { refuse_switch: true, ..Venue::default() };
+    let unarmed = Venue {
+        refuse_switch: true,
+        ..Venue::default()
+    };
     assert!(refusal(unarmed).contains("scheduleCancel"));
     let mut offline = Venue::default();
     offline.market["status"] = json!("OFFLINE");
@@ -200,7 +232,9 @@ fn an_order_rests_fills_in_parts_and_cancels() {
     let (server, mut worker) = connected();
     worker.submit(order("a")).unwrap();
     let events = next(&mut worker, &["accepted a"]);
-    let OrderEvent::Accepted { venue_order_id, .. } = &events[0] else { panic!() };
+    let OrderEvent::Accepted { venue_order_id, .. } = &events[0] else {
+        panic!()
+    };
     assert_eq!(venue_order_id.as_str(), server.venue().orders[0].id);
     {
         let mut venue = server.venue();
@@ -214,7 +248,12 @@ fn an_order_rests_fills_in_parts_and_cancels() {
     let events = next(&mut worker, &["filled a 0.0005"]);
     assert!(matches!(
         &events[0],
-        OrderEvent::Filled { price: 50_000.0, fee_quote: 0.015, liquidity: FillLiquidity::Passive, .. }
+        OrderEvent::Filled {
+            price: 50_000.0,
+            fee_quote: 0.015,
+            liquidity: FillLiquidity::Passive,
+            ..
+        }
     ));
     worker.cancel(cancel("a")).unwrap();
     next(&mut worker, &["canceled a"]);
@@ -269,20 +308,41 @@ fn a_cancel_between_the_filled_report_and_its_fill_says_so() {
 #[test]
 fn time_in_force_follows_the_request() {
     let (server, mut worker) = connected();
-    server.venue().on_place.extend([Fault::Fill(0.0005), Fault::Fill(0.002)]);
+    server
+        .venue()
+        .on_place
+        .extend([Fault::Fill(0.0005), Fault::Fill(0.002)]);
     // An IOC that partly fills, one that fills, one that misses, and a limit
     // order free to take.
     worker.submit(ioc("part")).unwrap();
-    next(&mut worker, &["accepted part", "filled part 0.0005", "expired part"]);
+    next(
+        &mut worker,
+        &["accepted part", "filled part 0.0005", "expired part"],
+    );
     worker.submit(ioc("full")).unwrap();
     let events = next(&mut worker, &["accepted full", "filled full 0.002 done"]);
-    assert!(matches!(&events[1], OrderEvent::Filled { liquidity: FillLiquidity::Aggressive, .. }));
+    assert!(matches!(
+        &events[1],
+        OrderEvent::Filled {
+            liquidity: FillLiquidity::Aggressive,
+            ..
+        }
+    ));
     worker.submit(ioc("miss")).unwrap();
     next(&mut worker, &["accepted miss", "expired miss"]);
-    worker.submit(SubmitOrderRequest { post_only: false, ..order("take") }).unwrap();
+    worker
+        .submit(SubmitOrderRequest {
+            post_only: false,
+            ..order("take")
+        })
+        .unwrap();
     next(&mut worker, &["accepted take"]);
     worker
-        .submit(SubmitOrderRequest { order_type: OrderType::Ioc, post_only: false, ..order("typed") })
+        .submit(SubmitOrderRequest {
+            order_type: OrderType::Ioc,
+            post_only: false,
+            ..order("typed")
+        })
         .unwrap();
     next(&mut worker, &["accepted typed", "expired typed"]);
     let tifs: Vec<_> = server
@@ -299,13 +359,22 @@ fn refusals_keep_their_reasons() {
     let (server, mut worker) = connected();
     // Checked here, and never sent.
     for (id, price, quantity) in [("tick", 50_000.05, 0.002), ("size", 50_000.0, 0.00001)] {
-        worker.submit(SubmitOrderRequest { price, quantity, ..order(id) }).unwrap();
+        worker
+            .submit(SubmitOrderRequest {
+                price,
+                quantity,
+                ..order(id)
+            })
+            .unwrap();
         next(&mut worker, &[&format!("rejected {id}")]);
     }
     worker.cancel(cancel("unknown")).unwrap();
     let events = next(&mut worker, &["cancel-rejected unknown"]);
     assert!(matches!(reason(&events[0]), RejectReason::OrderNotLive(_)));
-    assert_timings(&mut worker, [("tick", false), ("size", false), ("unknown", false)]);
+    assert_timings(
+        &mut worker,
+        [("tick", false), ("size", false), ("unknown", false)],
+    );
     assert!(server.venue().requests.is_empty());
 
     server.venue().on_place.extend([
@@ -330,9 +399,18 @@ fn refusals_keep_their_reasons() {
     }
     assert_timings(
         &mut worker,
-        [("cross", true), ("margin", true), ("gateway", true), ("far", true)],
+        [
+            ("cross", true),
+            ("margin", true),
+            ("gateway", true),
+            ("far", true),
+        ],
     );
-    assert_eq!(server.venue().connections, 1, "no refusal needs a reconnect");
+    assert_eq!(
+        server.venue().connections,
+        1,
+        "no refusal needs a reconnect"
+    );
 }
 
 /// A refused cancel leaves the order working and free to cancel again.
@@ -340,7 +418,10 @@ fn refusals_keep_their_reasons() {
 fn a_refused_cancel_can_be_sent_again() {
     let (server, mut worker) = connected();
     rest(&mut worker, "a");
-    server.venue().on_cancel.push_back(Fault::Refuse(502, gateway_error("Transmission")));
+    server
+        .venue()
+        .on_cancel
+        .push_back(Fault::Refuse(502, gateway_error("Transmission")));
     worker.cancel(cancel("a")).unwrap();
     next(&mut worker, &["cancel-rejected a"]);
     worker.cancel(cancel("a")).unwrap();
@@ -361,7 +442,10 @@ fn throttle(reason: &str, wait: u64) -> Fault {
 fn a_throttle_holds_back_only_what_shares_its_allowance() {
     let (server, mut worker) = connected();
     rest(&mut worker, "a");
-    server.venue().on_place.extend([throttle("account_empty", 700)]);
+    server
+        .venue()
+        .on_place
+        .extend([throttle("account_empty", 700)]);
     let started = Instant::now();
     worker.submit(order("b")).unwrap();
     let events = next(&mut worker, &["rejected b"]);
@@ -382,7 +466,12 @@ fn a_throttle_holds_back_only_what_shares_its_allowance() {
     }
     std::thread::sleep(Duration::from_millis(900).saturating_sub(started.elapsed()));
     rest(&mut worker, "e");
-    let sent = server.venue().requests.iter().filter(|r| r.starts_with("place")).count();
+    let sent = server
+        .venue()
+        .requests
+        .iter()
+        .filter(|r| r.starts_with("place"))
+        .count();
     assert_eq!(sent, 3, "a, b and e");
 }
 
@@ -392,16 +481,27 @@ fn an_ip_throttle_holds_back_everything_and_the_later_end_wins() {
     for id in ["a", "b"] {
         rest(&mut worker, id);
     }
-    server.venue().on_cancel.extend([throttle("ip", 900), throttle("ip", 50)]);
+    server
+        .venue()
+        .on_cancel
+        .extend([throttle("ip", 900), throttle("ip", 50)]);
     let started = Instant::now();
     worker.cancel(cancel("a")).unwrap();
     worker.cancel(cancel("b")).unwrap();
     let events = wait_for_events(&mut worker, |events| events.len() == 2);
-    assert!(events.iter().all(|e| matches!(reason(e), RejectReason::RateLimited(_))), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .all(|e| matches!(reason(e), RejectReason::RateLimited(_))),
+        "{events:?}"
+    );
     std::thread::sleep(Duration::from_millis(120));
     worker.submit(order("c")).unwrap();
     let events = next(&mut worker, &["rejected c"]);
-    assert!(matches!(reason(&events[0]), RejectReason::RateLimited(_)), "{events:?}");
+    assert!(
+        matches!(reason(&events[0]), RejectReason::RateLimited(_)),
+        "{events:?}"
+    );
     std::thread::sleep(Duration::from_millis(1_100).saturating_sub(started.elapsed()));
     worker.cancel(cancel("a")).unwrap();
     next(&mut worker, &["canceled a"]);
@@ -432,7 +532,9 @@ fn a_refusal_behind_a_disconnect_still_counts() {
     {
         let mut venue = server.venue();
         venue.on_place.push_back(Fault::Unknown);
-        venue.on_place.push_back(Fault::Refuse(400, gateway_error("InvalidField")));
+        venue
+            .on_place
+            .push_back(Fault::Refuse(400, gateway_error("InvalidField")));
     }
     worker.submit(order("unknown")).unwrap();
     worker.submit(order("refused")).unwrap();
@@ -472,7 +574,11 @@ fn a_lost_cancel_is_settled_from_history() {
         next(&mut worker, &[outcome]);
         resumed(&mut worker);
         let open = server.venue().open().len();
-        assert_eq!(open, usize::from(matches!(fault, Fault::LoseRequest)), "{fault:?}");
+        assert_eq!(
+            open,
+            usize::from(matches!(fault, Fault::LoseRequest)),
+            "{fault:?}"
+        );
     }
 }
 
@@ -486,9 +592,14 @@ fn a_cancel_that_loses_to_a_fill_is_settled_by_the_fill() {
     worker.cancel(cancel("a")).unwrap();
     // With no report of the fill, history has to supply it.
     let events = wait_for_events(&mut worker, |events| {
-        events.iter().any(|event| matches!(event, OrderEvent::Filled { .. }))
+        events
+            .iter()
+            .any(|event| matches!(event, OrderEvent::Filled { .. }))
     });
-    assert!(brief(events.last().unwrap()) == "filled a 0.002 done", "{events:?}");
+    assert!(
+        brief(events.last().unwrap()) == "filled a 0.002 done",
+        "{events:?}"
+    );
     resumed(&mut worker);
     // The same fill again, late, changes nothing.
     server.venue().report_fill(fill);
@@ -533,13 +644,24 @@ fn what_happened_while_disconnected_is_reported_once() {
     seen.sort();
     assert_eq!(
         seen,
-        ["expired gone", "expired part", "filled filled 0.0005", "filled filled 0.0015 done", "filled part 0.001"]
+        [
+            "expired gone",
+            "expired part",
+            "filled filled 0.0005",
+            "filled filled 0.0015 done",
+            "filled part 0.001"
+        ]
     );
     resumed(&mut worker);
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut funding = vec![];
     while funding.len() < 2 && Instant::now() < deadline {
-        funding.extend(worker.poll_funding().into_iter().map(|payment| payment.quote));
+        funding.extend(
+            worker
+                .poll_funding()
+                .into_iter()
+                .map(|payment| payment.quote),
+        );
     }
     funding.sort_by(f64::total_cmp);
     assert_eq!(funding, [-1.5, 0.25], "each payment once");
@@ -568,7 +690,12 @@ fn recovery_reads_every_page() {
     }
     next(&mut worker, &["filled a 0.002 done"]);
     resumed(&mut worker);
-    let pages = server.venue().reads.iter().filter(|(path, _)| path == "/v1/orders").count();
+    let pages = server
+        .venue()
+        .reads
+        .iter()
+        .filter(|(path, _)| path == "/v1/orders")
+        .count();
     assert!(pages >= 2, "{pages}");
 }
 
@@ -584,7 +711,12 @@ fn a_fill_missing_from_history_blocks_resuming() {
         venue.drop_connection();
     }
     server.wait("two reads", |venue| {
-        venue.reads.iter().filter(|(path, _)| path == "/v1/fills").count() >= 3
+        venue
+            .reads
+            .iter()
+            .filter(|(path, _)| path == "/v1/fills")
+            .count()
+            >= 3
     });
     worker.submit(order("b")).unwrap();
     let events = next(&mut worker, &["rejected b"]);
@@ -645,7 +777,10 @@ fn activity_by_anyone_else_is_fatal() {
         assert!(error.contains(expected), "{expected}: {error}");
         drop(worker);
         let venue = server.venue();
-        assert!(venue.open().iter().all(|order| order.market != 1), "{expected}: left orders");
+        assert!(
+            venue.open().iter().all(|order| order.market != 1),
+            "{expected}: left orders"
+        );
     }
 }
 
@@ -659,7 +794,9 @@ fn silence_and_missing_reports_reconnect() {
     server.wait("a reconnect", |venue| venue.connections == 2);
     resumed(&mut worker);
     // A frame that says a message was refused names no request.
-    server.venue().raw(r#"{"type": "error", "message": "bad"}"#.into());
+    server
+        .venue()
+        .raw(r#"{"type": "error", "message": "bad"}"#.into());
     server.wait("a reconnect", |venue| venue.connections == 3);
     resumed(&mut worker);
 }
@@ -690,7 +827,10 @@ fn a_second_disconnect_during_recovery_still_settles_once() {
 
 #[test]
 fn an_expiring_key_stops_the_strategy_while_it_can_still_cancel() {
-    let venue = Venue { key_expires_ms: now_us() / 1_000 + 602_000, ..Venue::default() };
+    let venue = Venue {
+        key_expires_ms: now_us() / 1_000 + 602_000,
+        ..Venue::default()
+    };
     let (server, mut worker, _) = connect_to(venue, Duration::from_secs(20));
     rest(&mut worker, "a");
     assert!(fatal(&mut worker).contains("about to expire"));
@@ -703,19 +843,34 @@ fn the_switch_is_postponed_or_the_worker_stops() {
     use super::{rest::Rest, switch::Switch};
     use tokio::time::{Instant, timeout};
     let server = Server::start(Venue::default());
-    let ArcusLiveConfig { rest_url, account, key, .. } = config(&server);
+    let ArcusLiveConfig {
+        rest_url,
+        account,
+        key,
+        ..
+    } = config(&server);
     let rest = Rest::new(&rest_url, account, key).unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     runtime.block_on(async {
         // 17 s before it fires, so a refresh is overdue.
         let nearly = || Switch::armed(rest.clone(), 1, Instant::now() + Duration::from_secs(17));
         let mut switch = nearly();
-        assert!(timeout(Duration::from_millis(500), switch.keep()).await.is_err(), "kept");
+        assert!(
+            timeout(Duration::from_millis(500), switch.keep())
+                .await
+                .is_err(),
+            "kept"
+        );
         assert_eq!(server.venue().switch_calls.len(), 1);
 
         // No time for another try before it would cancel orders.
         server.venue().refuse_switch = true;
-        let error = timeout(Duration::from_secs(3), nearly().keep()).await.unwrap();
+        let error = timeout(Duration::from_secs(3), nearly().keep())
+            .await
+            .unwrap();
         assert!(error.to_string().contains("refresh failed"), "{error}");
     });
 }
@@ -751,7 +906,11 @@ fn a_fill_that_beats_the_last_cancel_is_reported() {
         }
         worker.verify_shutdown().unwrap();
         let events = worker.poll();
-        assert_eq!(events.iter().map(brief).collect::<Vec<_>>(), expected, "{events:?}");
+        assert_eq!(
+            events.iter().map(brief).collect::<Vec<_>>(),
+            expected,
+            "{events:?}"
+        );
         assert_eq!(server.venue().switch, None);
     }
 }
@@ -802,7 +961,11 @@ fn an_order_that_arrives_after_the_last_cancels_is_not_left_open() {
         worker.submit(order("a")).unwrap();
         server.wait("the lost placement", |venue| !venue.requests.is_empty());
         let reads = |venue: &Venue| {
-            venue.reads.iter().filter(|(path, _)| path == "/v1/openOrders").count()
+            venue
+                .reads
+                .iter()
+                .filter(|(path, _)| path == "/v1/openOrders")
+                .count()
         };
         worker.request_verified_shutdown();
         // Settling has begun: only it reads history without a new connection.
@@ -820,7 +983,11 @@ fn an_order_that_arrives_after_the_last_cancels_is_not_left_open() {
         assert_eq!(server.venue().switch.is_some(), refused);
         assert_eq!(server.venue().open().len(), usize::from(refused));
         let seen: Vec<_> = worker.poll().iter().map(brief).collect();
-        let expected = if refused { vec!["accepted a"] } else { vec!["accepted a", "expired a"] };
+        let expected = if refused {
+            vec!["accepted a"]
+        } else {
+            vec!["accepted a", "expired a"]
+        };
         assert_eq!(seen, expected);
     }
 }
@@ -832,7 +999,11 @@ fn funding_during_a_recovery_cut_short_is_reported() {
         let limit = if shutdown { 20_000 } else { 1_500 };
         let (server, mut worker, _) = connect_to(Venue::default(), Duration::from_millis(limit));
         let reads = |venue: &Venue| {
-            venue.reads.iter().filter(|(path, _)| path == "/v1/positions").count()
+            venue
+                .reads
+                .iter()
+                .filter(|(path, _)| path == "/v1/positions")
+                .count()
         };
         {
             let mut venue = server.venue();
@@ -862,13 +1033,20 @@ fn an_unconfirmed_ending_is_a_failed_shutdown_and_keeps_the_switch() {
     };
     let missing_order = |venue: &mut Venue| venue.hide_orders = true;
     let wrong_position = |venue: &mut Venue| venue.position = 5;
-    for fault in [missing_fill as fn(&mut Venue), missing_order, wrong_position] {
+    for fault in [
+        missing_fill as fn(&mut Venue),
+        missing_order,
+        wrong_position,
+    ] {
         let (server, mut worker) = connected();
         rest(&mut worker, "a");
         fault(&mut server.venue());
         let error = worker.verify_shutdown().unwrap_err().to_string();
         assert!(error.contains("fills may be unreported"), "{error}");
-        assert!(server.venue().switch.is_some(), "only a confirmed ending disarms it");
+        assert!(
+            server.venue().switch.is_some(),
+            "only a confirmed ending disarms it"
+        );
     }
 }
 
@@ -911,7 +1089,10 @@ fn a_failed_cleanup_is_reported_and_leaves_the_switch_armed() {
 /// The venue sizes its own pages, so a faulty one must not read forever.
 #[test]
 fn a_listing_that_never_ends_is_an_error() {
-    let error = refusal(Venue { endless_fills: true, ..Venue::default() });
+    let error = refusal(Venue {
+        endless_fills: true,
+        ..Venue::default()
+    });
     assert!(error.contains("too long"), "{error}");
 }
 
@@ -923,7 +1104,12 @@ fn a_rate_limited_read_is_not_repeated_early() {
     server.venue().throttle_read = Some(("openOrders", 800));
     server.venue().drop_connection();
     server.wait("the reads", |venue| {
-        venue.reads.iter().filter(|(path, _)| path == "/v1/orders").count() == 1
+        venue
+            .reads
+            .iter()
+            .filter(|(path, _)| path == "/v1/orders")
+            .count()
+            == 1
     });
     assert!(started.elapsed() >= Duration::from_millis(800));
     resumed(&mut worker);
@@ -933,17 +1119,34 @@ fn a_rate_limited_read_is_not_repeated_early() {
 #[test]
 fn exact_minimums_are_sent_as_written() {
     let (server, mut worker) = connected();
-    worker.submit(SubmitOrderRequest { quantity: 0.0001, ..order("min") }).unwrap();
-    worker.submit(SubmitOrderRequest { quantity: 10_000.0, side: Side::Sell, ..order("max") }).unwrap();
+    worker
+        .submit(SubmitOrderRequest {
+            quantity: 0.0001,
+            ..order("min")
+        })
+        .unwrap();
+    worker
+        .submit(SubmitOrderRequest {
+            quantity: 10_000.0,
+            side: Side::Sell,
+            ..order("max")
+        })
+        .unwrap();
     next(&mut worker, &["accepted min", "accepted max"]);
     let venue = server.venue();
-    assert_eq!((venue.orders[0].size, venue.orders[1].size), (10_000, 1_000_000_000_000));
+    assert_eq!(
+        (venue.orders[0].size, venue.orders[1].size),
+        (10_000, 1_000_000_000_000)
+    );
     assert_eq!(venue.orders[1].side, "SELL");
 }
 
 #[test]
 fn balances_are_equity_and_the_position() {
-    let server = Server::start(Venue { position: -50_000_000, ..Venue::default() });
+    let server = Server::start(Venue {
+        position: -50_000_000,
+        ..Venue::default()
+    });
     let url = format!("http://{}", server.address);
     let account = ArcusAccount::new(ADDRESS, 0).unwrap();
     let balances = super::read_balances(&url, &account, "BTC-USD", BTC).unwrap();
@@ -951,7 +1154,13 @@ fn balances_are_equity_and_the_position() {
         .iter()
         .map(|row| (row.asset.as_str(), row.amount.as_str(), row.kind.as_str()))
         .collect();
-    assert_eq!(rows, [("USDG", "101.5", "deposited collateral"), (BTC, "-0.5", "position")]);
+    assert_eq!(
+        rows,
+        [
+            ("USDG", "101.5", "deposited collateral"),
+            (BTC, "-0.5", "position")
+        ]
+    );
 }
 
 impl crate::recovery_conformance::Fixture for Server {
@@ -969,7 +1178,11 @@ impl crate::recovery_conformance::Fixture for Server {
 
     fn order_update(&self, venue_id: &str, client_id: &str, canceled: bool) {
         let mut venue = self.venue();
-        let index = venue.orders.iter().position(|order| order.id == venue_id).unwrap();
+        let index = venue
+            .orders
+            .iter()
+            .position(|order| order.id == venue_id)
+            .unwrap();
         assert_eq!(venue.orders[index].client, client_id);
         let mut row = venue.orders[index].clone();
         row.status = if canceled { "CANCELED" } else { "OPEN" };

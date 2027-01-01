@@ -56,8 +56,7 @@ impl HyperliquidOrders {
             .all(|group| {
                 group.waiting.iter().all(|update| {
                     update["order"]["oid"].as_u64().is_some_and(|oid| {
-                        group.retired.contains(&oid)
-                            || plan.and_then(|p| p.terminal(oid)).is_some()
+                        group.retired.contains(&oid) || plan.and_then(|p| p.terminal(oid)).is_some()
                     })
                 })
             })

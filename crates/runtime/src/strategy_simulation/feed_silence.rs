@@ -181,8 +181,12 @@ impl ReplayFeedSilence {
             false => at_ns,
         };
         feed.heard_ns = Some(heard_ns);
-        self.silence
-            .heard_envelope(market_data, FeedEnvelopeRef::direct(instrument), None, heard_ns);
+        self.silence.heard_envelope(
+            market_data,
+            FeedEnvelopeRef::direct(instrument),
+            None,
+            heard_ns,
+        );
     }
 
     /// When the next snapshot ends a hold on an on-chain feed.
@@ -340,7 +344,12 @@ mod tests {
         let limits: BTreeMap<_, _> = limits.iter().copied().collect();
         let limits_ns = instruments
             .iter()
-            .map(|id| (id.clone(), silence_limit_ns(id, limits.get(id.as_str()).copied())))
+            .map(|id| {
+                (
+                    id.clone(),
+                    silence_limit_ns(id, limits.get(id.as_str()).copied()),
+                )
+            })
             .collect();
         let external = external.iter().copied().map(InstrumentId::from).collect();
         let silence = ReplayFeedSilence::new(limits_ns, external, start_ns);
@@ -525,7 +534,11 @@ mod tests {
             assert_eq!(silence.next_check_ns(), Some(silent_ns));
             assert_eq!(silence.hold_silent(&mut engine, silent_ns).len(), 1);
             assert_eq!(silence.next_check_ns(), None);
-            assert!(silence.release_on_snapshot(&mut engine, 600 * SECOND).is_empty());
+            assert!(
+                silence
+                    .release_on_snapshot(&mut engine, 600 * SECOND)
+                    .is_empty()
+            );
             assert!(engine.feed_is_stale(&InstrumentId::from(ONCHAIN)));
         }
     }

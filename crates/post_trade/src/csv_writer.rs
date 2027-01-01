@@ -453,7 +453,10 @@ mod tests {
     #[test]
     fn append_refuses_a_file_with_other_columns() {
         let path = std::env::temp_dir().join(format!("monte-append-{}.csv", std::process::id()));
-        CsvFile::create(&path, &["a", "b"]).unwrap().flush().unwrap();
+        CsvFile::create(&path, &["a", "b"])
+            .unwrap()
+            .flush()
+            .unwrap();
 
         let mut same = CsvFile::append(&path, &["a", "b"]).unwrap();
         same.write_row(|row| {

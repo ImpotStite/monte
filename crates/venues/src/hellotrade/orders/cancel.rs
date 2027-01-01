@@ -75,7 +75,8 @@ impl HelloTradeOrders {
         }
         match self.cancel_all(now) {
             Ok(message) => {
-                let covered = covered.into_iter()
+                let covered = covered
+                    .into_iter()
                     .map(|(_, request)| request.internal_order_id.clone())
                     .collect();
                 (Some(CancelAll { message, covered }), rejected)

@@ -58,7 +58,10 @@ pub fn atlas_order_rules(definition: &MarketDefinition) -> Result<OrderSizeRules
     };
     let lot = parse_non_negative("lot_size", &definition.lot_size)?;
     if lot <= 0.0 {
-        return Err(format!("non-positive ATLAS lot_size: {:?}", definition.lot_size));
+        return Err(format!(
+            "non-positive ATLAS lot_size: {:?}",
+            definition.lot_size
+        ));
     }
     Ok(OrderSizeRules {
         size_units: Some(monte_market_data::replay::units_per_step(lot).unwrap_or(1.0 / lot)),

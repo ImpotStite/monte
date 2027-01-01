@@ -8,12 +8,12 @@ use super::orders::{CancelAction, OkxOrders, Source};
 use super::signing::OkxCredentials;
 use super::units::OrderUnits;
 use super::{Instrument, MarketId, MarketKind, resolve};
+use futures_util::{SinkExt, StreamExt};
 use monte_core::{ActorId, InstrumentId, InternalOrderId, OrderType, Side, TimeInForce};
 use monte_execution::{
     CancelOrderRequest, ExecutionVenue, FillLiquidity, OrderEvent, RejectReason,
     ReplaceOrderRequest, SubmitOrderRequest,
 };
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -99,7 +99,15 @@ fn btc_perp_units() -> OrderUnits {
 }
 
 fn post_only_bid(instrument: &str, id: &str) -> SubmitOrderRequest {
-    submit_req(instrument, id, Side::Buy, 95_000.0, 0.001, true, TimeInForce::Gtc)
+    submit_req(
+        instrument,
+        id,
+        Side::Buy,
+        95_000.0,
+        0.001,
+        true,
+        TimeInForce::Gtc,
+    )
 }
 
 fn submit_req(
@@ -414,7 +422,10 @@ fn in_place_amend_succeeds_and_refused_amend_keeps_parent() {
             5_000,
         )
         .unwrap();
-    assert!(ack_only.is_empty(), "sCode 0 must wait for orders push amendResult");
+    assert!(
+        ack_only.is_empty(),
+        "sCode 0 must wait for orders push amendResult"
+    );
     let events2 = orders
         .on_message(
             &json!({
@@ -449,7 +460,11 @@ fn post_only_immediate_cancel_and_ioc_miss_and_cancel_before_send() {
         .queue_submit(post_only_bid("OKX.BTCUSDT", "local1"))
         .unwrap();
     let mut extra = Vec::new();
-    let action = orders.queue_cancel(&cancel_req("OKX.BTCUSDT", "local1", Side::Buy), 2_000, &mut extra);
+    let action = orders.queue_cancel(
+        &cancel_req("OKX.BTCUSDT", "local1", Side::Buy),
+        2_000,
+        &mut extra,
+    );
     assert_eq!(
         action,
         CancelAction::CancelledLocally(vec![InternalOrderId::from("local1")])
@@ -676,7 +691,12 @@ impl FakeOkxServer {
     }
 }
 
-fn handle_fake_http(method: &str, path: &str, body: &str, state: &Arc<Mutex<FakeOkxState>>) -> Value {
+fn handle_fake_http(
+    method: &str,
+    path: &str,
+    body: &str,
+    state: &Arc<Mutex<FakeOkxState>>,
+) -> Value {
     let mut s = state.lock().unwrap();
     if path.starts_with("/api/v5/public/instruments") {
         if path.contains("instType=SWAP") {
@@ -1096,11 +1116,8 @@ fn startup_cancels_own_resting_orders_and_refuses_other_instrument() {
         resting_orders: vec![("BTC-USDT-SWAP".into(), "stale-1".into())],
         ..Default::default()
     });
-    let (venue, info) = spawn_live_venue_with(
-        swap_config(&server),
-        RecoveryLimits::default(),
-    )
-    .unwrap();
+    let (venue, info) =
+        spawn_live_venue_with(swap_config(&server), RecoveryLimits::default()).unwrap();
     assert_eq!(info.definition.instrument, "OKX.BTCUSDTP");
     assert_eq!(
         server.state.lock().unwrap().startup_cancels,
@@ -1117,12 +1134,9 @@ fn startup_cancels_own_resting_orders_and_refuses_other_instrument() {
         resting_orders: vec![("ETH-USDT-SWAP".into(), "other-1".into())],
         ..Default::default()
     });
-    let err = spawn_live_venue_with(
-        swap_config(&server2),
-        RecoveryLimits::default(),
-    )
-    .err()
-    .expect("should refuse resting order on another instrument");
+    let err = spawn_live_venue_with(swap_config(&server2), RecoveryLimits::default())
+        .err()
+        .expect("should refuse resting order on another instrument");
     assert!(err.message().contains("ETH-USDT-SWAP"), "{err}");
 
     // Hedge mode (`long_short_mode`) stops startup on perps.
@@ -1130,12 +1144,9 @@ fn startup_cancels_own_resting_orders_and_refuses_other_instrument() {
         pos_mode: "long_short_mode".into(),
         ..Default::default()
     });
-    let err3 = spawn_live_venue_with(
-        swap_config(&server3),
-        RecoveryLimits::default(),
-    )
-    .err()
-    .expect("should refuse long_short_mode");
+    let err3 = spawn_live_venue_with(swap_config(&server3), RecoveryLimits::default())
+        .err()
+        .expect("should refuse long_short_mode");
     assert!(err3.message().contains("net_mode"), "{err3}");
 }
 
@@ -1169,13 +1180,13 @@ fn every_request_is_timed_sent_or_not() {
         ))
         .unwrap();
     // 2. Valid submit -> sent and timed with send_start_ts & send_done_ts.
-    venue
-        .submit(post_only_bid("OKX.BTCUSDT", "ok1"))
-        .unwrap();
+    venue.submit(post_only_bid("OKX.BTCUSDT", "ok1")).unwrap();
 
-    let events = poll_until(&mut venue, Duration::from_secs(3), |e| {
-        matches!(e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "ok1")
-    });
+    let events = poll_until(
+        &mut venue,
+        Duration::from_secs(3),
+        |e| matches!(e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "ok1"),
+    );
     assert!(events.iter().any(|e| matches!(
         e,
         OrderEvent::Rejected { internal_order_id, reason: RejectReason::InvalidPrice(_), .. }
@@ -1186,18 +1197,16 @@ fn every_request_is_timed_sent_or_not() {
     venue
         .cancel(cancel_req("OKX.BTCUSDT", "ok1", Side::Buy))
         .unwrap();
-    let cancel_events = poll_until(&mut venue, Duration::from_secs(3), |e| {
-        matches!(e, OrderEvent::CancelAccepted { internal_order_id, .. } if internal_order_id.as_str() == "ok1")
-    });
+    let cancel_events = poll_until(
+        &mut venue,
+        Duration::from_secs(3),
+        |e| matches!(e, OrderEvent::CancelAccepted { internal_order_id, .. } if internal_order_id.as_str() == "ok1"),
+    );
     assert!(!cancel_events.is_empty());
 
     crate::worker::assert_timings_unordered(
         &mut venue,
-        [
-            ("bad1", false),
-            ("ok1", true),
-            ("ok1", true),
-        ],
+        [("bad1", false), ("ok1", true), ("ok1", true)],
     );
 }
 
@@ -1218,9 +1227,7 @@ fn reconnect_recovery_settles_missed_fill_and_confirms_position() {
     )
     .unwrap();
 
-    venue
-        .submit(post_only_bid("OKX.BTCUSDTP", "rec1"))
-        .unwrap();
+    venue.submit(post_only_bid("OKX.BTCUSDTP", "rec1")).unwrap();
 
     // Fake server drops WS right after accepting rec1, then recovery settles
     // rec1 from REST order status + fills and confirms position == 0.1 contracts.
@@ -1371,7 +1378,15 @@ fn amend_parent_gone_51503_and_child_cancel_and_left_book_and_51402() {
         .queue_replace(
             ReplaceOrderRequest {
                 cancel: cancel_req("OKX.BTCUSDTP", "p1", Side::Buy),
-                submit: submit_req("OKX.BTCUSDTP", "c1", Side::Buy, 94_900.0, 0.002, false, TimeInForce::Gtc),
+                submit: submit_req(
+                    "OKX.BTCUSDTP",
+                    "c1",
+                    Side::Buy,
+                    94_900.0,
+                    0.002,
+                    false,
+                    TimeInForce::Gtc,
+                ),
             },
             2_000,
         )
@@ -1401,7 +1416,15 @@ fn amend_parent_gone_51503_and_child_cancel_and_left_book_and_51402() {
         .queue_replace(
             ReplaceOrderRequest {
                 cancel: cancel_req("OKX.BTCUSDTP", "p1", Side::Buy),
-                submit: submit_req("OKX.BTCUSDTP", "c2", Side::Buy, 94_800.0, 0.002, false, TimeInForce::Gtc),
+                submit: submit_req(
+                    "OKX.BTCUSDTP",
+                    "c2",
+                    Side::Buy,
+                    94_800.0,
+                    0.002,
+                    false,
+                    TimeInForce::Gtc,
+                ),
             },
             3_000,
         )
@@ -1409,10 +1432,17 @@ fn amend_parent_gone_51503_and_child_cancel_and_left_book_and_51402() {
     let ap2 = orders.next_post().unwrap();
     let aw2: Value = serde_json::from_str(&ap2.text).unwrap();
     let mut extra = Vec::new();
-    let action = orders.queue_cancel(&cancel_req("OKX.BTCUSDTP", "c2", Side::Buy), 3_100, &mut extra);
+    let action = orders.queue_cancel(
+        &cancel_req("OKX.BTCUSDTP", "c2", Side::Buy),
+        3_100,
+        &mut extra,
+    );
     assert_eq!(action, CancelAction::Queued);
     assert!(orders.is_queued(&InternalOrderId::from("c2")));
-    assert!(orders.next_post().is_none(), "child cancel must wait for amend to resolve");
+    assert!(
+        orders.next_post().is_none(),
+        "child cancel must wait for amend to resolve"
+    );
     // Amend fails asynchronously (`sCode: "0"` then `orders` push `amendResult: "-1"`).
     let ack2 = orders
         .on_message(
@@ -1450,7 +1480,10 @@ fn amend_parent_gone_51503_and_child_cancel_and_left_book_and_51402() {
             if internal_order_id.as_str() == "c2"
     ));
     assert!(!orders.is_queued(&InternalOrderId::from("c2")));
-    assert!(orders.next_post().is_none(), "no cancel may be sent for rolled-back parent");
+    assert!(
+        orders.next_post().is_none(),
+        "no cancel may be sent for rolled-back parent"
+    );
 
     // 3. Held child cancel flushes AFTER `amendResult: "0"` and attributes any
     // cancel error (`50011`, `51400`) to the child `c3`, never the parent `p1`.
@@ -1458,7 +1491,15 @@ fn amend_parent_gone_51503_and_child_cancel_and_left_book_and_51402() {
         .queue_replace(
             ReplaceOrderRequest {
                 cancel: cancel_req("OKX.BTCUSDTP", "p1", Side::Buy),
-                submit: submit_req("OKX.BTCUSDTP", "c3", Side::Buy, 94_700.0, 0.002, false, TimeInForce::Gtc),
+                submit: submit_req(
+                    "OKX.BTCUSDTP",
+                    "c3",
+                    Side::Buy,
+                    94_700.0,
+                    0.002,
+                    false,
+                    TimeInForce::Gtc,
+                ),
             },
             3_250,
         )
@@ -1466,7 +1507,11 @@ fn amend_parent_gone_51503_and_child_cancel_and_left_book_and_51402() {
     let ap3 = orders.next_post().unwrap();
     let aw3: Value = serde_json::from_str(&ap3.text).unwrap();
     assert_eq!(
-        orders.queue_cancel(&cancel_req("OKX.BTCUSDTP", "c3", Side::Buy), 3_260, &mut extra),
+        orders.queue_cancel(
+            &cancel_req("OKX.BTCUSDTP", "c3", Side::Buy),
+            3_260,
+            &mut extra
+        ),
         CancelAction::Queued
     );
     let ok_evs = orders
@@ -1483,7 +1528,9 @@ fn amend_parent_gone_51503_and_child_cancel_and_left_book_and_51402() {
         )
         .unwrap();
     assert_eq!(ok_evs.len(), 2);
-    let cp = orders.next_post().expect("held child cancel must flush after amendResult 0");
+    let cp = orders
+        .next_post()
+        .expect("held child cancel must flush after amendResult 0");
     assert_eq!(cp.requests, vec![InternalOrderId::from("c3")]);
     let cw: Value = serde_json::from_str(&cp.text).unwrap();
     // 51400 on an accepted order maps to OrderAlreadyFilled (PendingFill) for c3.
@@ -1537,7 +1584,10 @@ fn amend_parent_gone_51503_and_child_cancel_and_left_book_and_51402() {
         }),
         3_600,
     );
-    assert!(late_live.is_err(), "late live push for closed clOrdId must be fatal");
+    assert!(
+        late_live.is_err(),
+        "late live push for closed clOrdId must be fatal"
+    );
 }
 
 #[test]
@@ -1573,7 +1623,15 @@ fn post_only_cancel_source_distinguishes_cross_from_stp() {
     // A plain `limit` order cancelled before ack (e.g. STP/MMP) must also emit
     // Expired cleanly rather than panicking after removal.
     orders
-        .queue_submit(submit_req("OKX.BTCUSDT", "lim-stp", Side::Buy, 95_000.0, 0.001, false, TimeInForce::Gtc))
+        .queue_submit(submit_req(
+            "OKX.BTCUSDT",
+            "lim-stp",
+            Side::Buy,
+            95_000.0,
+            0.001,
+            false,
+            TimeInForce::Gtc,
+        ))
         .unwrap();
     let p2 = orders.next_post().unwrap();
     let w2: Value = serde_json::from_str(&p2.text).unwrap();
@@ -1601,18 +1659,15 @@ fn post_only_cancel_source_distinguishes_cross_from_stp() {
 #[test]
 fn live_replace_timing_and_shutdown_cancel_sweep() {
     let server = FakeOkxServer::start(FakeOkxState::default());
-    let (mut venue, _) = spawn_live_venue_with(
-        swap_config(&server),
-        RecoveryLimits::default(),
-    )
-    .unwrap();
+    let (mut venue, _) =
+        spawn_live_venue_with(swap_config(&server), RecoveryLimits::default()).unwrap();
 
-    venue
-        .submit(post_only_bid("OKX.BTCUSDTP", "o1"))
-        .unwrap();
-    let accepted = poll_until(&mut venue, Duration::from_secs(3), |e| {
-        matches!(e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "o1")
-    });
+    venue.submit(post_only_bid("OKX.BTCUSDTP", "o1")).unwrap();
+    let accepted = poll_until(
+        &mut venue,
+        Duration::from_secs(3),
+        |e| matches!(e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "o1"),
+    );
     assert!(!accepted.is_empty());
 
     venue
@@ -1629,9 +1684,11 @@ fn live_replace_timing_and_shutdown_cancel_sweep() {
             ),
         })
         .unwrap();
-    let replaced = poll_until(&mut venue, Duration::from_secs(3), |e| {
-        matches!(e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "o2")
-    });
+    let replaced = poll_until(
+        &mut venue,
+        Duration::from_secs(3),
+        |e| matches!(e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "o2"),
+    );
     assert!(replaced.iter().any(|e| matches!(
         e,
         OrderEvent::CancelAccepted { internal_order_id, .. } if internal_order_id.as_str() == "o1"
@@ -1731,7 +1788,10 @@ fn dead_man_switch_arms_at_startup_refreshes_on_heartbeat_and_disarms_on_clean_s
 
     // 1. Startup arms with "30", heartbeat refreshes with "30".
     let calls = wait_for_caa_calls(&server.state, Duration::from_secs(3), |c| c.len() >= 2);
-    assert!(calls.len() >= 2, "expected startup + refresh calls: {calls:?}");
+    assert!(
+        calls.len() >= 2,
+        "expected startup + refresh calls: {calls:?}"
+    );
     assert_eq!(calls[0], "30");
     assert_eq!(calls[1], "30");
 
@@ -1780,7 +1840,10 @@ fn dead_man_switch_refresh_failure_triggers_recovery_and_rearms() {
 
     // Wait for startup arm, failed refresh, and recovery reconnect + re-arm.
     let calls = wait_for_caa_calls(&server.state, Duration::from_secs(3), |c| c.len() >= 3);
-    assert!(calls.len() >= 3, "expected startup, failed refresh, re-arm: {calls:?}");
+    assert!(
+        calls.len() >= 3,
+        "expected startup, failed refresh, re-arm: {calls:?}"
+    );
     assert_eq!(calls[0], "30");
     assert_eq!(calls[1], "30");
     assert_eq!(calls[2], "30");
@@ -1815,7 +1878,8 @@ fn dead_man_switch_refresh_failure_and_rearm_failure_is_fatal() {
             }
         }
     }
-    let err = fatal_err.expect("venue must stop fatally when recovery cannot re-arm cancel-all-after");
+    let err =
+        fatal_err.expect("venue must stop fatally when recovery cannot re-arm cancel-all-after");
     assert!(
         err.message().contains("dead-man switch"),
         "unexpected fatal error: {}",
@@ -1826,16 +1890,18 @@ fn dead_man_switch_refresh_failure_and_rearm_failure_is_fatal() {
 #[test]
 fn dead_man_switch_not_disarmed_when_shutdown_sweep_fails() {
     let server = FakeOkxServer::start(FakeOkxState::default());
-    let (mut venue, _) = spawn_live_venue_with(swap_config(&server), RecoveryLimits::default())
-        .unwrap();
+    let (mut venue, _) =
+        spawn_live_venue_with(swap_config(&server), RecoveryLimits::default()).unwrap();
 
     // Place and accept an order so `has_open_orders()` is true on drop.
     venue
         .submit(post_only_bid("OKX.BTCUSDTP", "open1"))
         .unwrap();
-    let accepted = poll_until(&mut venue, Duration::from_secs(3), |e| {
-        matches!(e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "open1")
-    });
+    let accepted = poll_until(
+        &mut venue,
+        Duration::from_secs(3),
+        |e| matches!(e, OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "open1"),
+    );
     assert!(!accepted.is_empty());
 
     // Fail the REST pending-orders sweep on shutdown.
@@ -2125,11 +2191,17 @@ fn check_amend_race(accepted: bool, price_only: bool) {
     if price_only {
         for price in ["", "94500"] {
             status["px"] = json!(price);
-            orders.apply_status(&client, &status, Source::Snapshot, 4, &mut events).unwrap();
+            orders
+                .apply_status(&client, &status, Source::Snapshot, 4, &mut events)
+                .unwrap();
             assert!(orders.awaiting_amend(&client));
             assert!(events.is_empty());
         }
-        status["px"] = if accepted { json!("96000.00") } else { json!("95000.0") };
+        status["px"] = if accepted {
+            json!("96000.00")
+        } else {
+            json!("95000.0")
+        };
     }
     orders
         .apply_status(&client, &status, Source::Snapshot, 5, &mut events)
@@ -2191,8 +2263,12 @@ fn amend_outcome(events: &[crate::worker::VenueEvent]) -> Vec<String> {
     events
         .iter()
         .map(|event| match &event.event {
-            OrderEvent::Accepted { internal_order_id, .. } => format!("Accepted {internal_order_id}"),
-            OrderEvent::CancelAccepted { internal_order_id, .. } => {
+            OrderEvent::Accepted {
+                internal_order_id, ..
+            } => format!("Accepted {internal_order_id}"),
+            OrderEvent::CancelAccepted {
+                internal_order_id, ..
+            } => {
                 format!("CancelAccepted {internal_order_id}")
             }
             OrderEvent::Rejected {
@@ -2205,7 +2281,9 @@ fn amend_outcome(events: &[crate::worker::VenueEvent]) -> Vec<String> {
                 left_book,
                 ..
             } => format!("Filled {internal_order_id} left_book={left_book}"),
-            OrderEvent::Expired { internal_order_id, .. } => format!("Expired {internal_order_id}"),
+            OrderEvent::Expired {
+                internal_order_id, ..
+            } => format!("Expired {internal_order_id}"),
             other => format!("{other:?}"),
         })
         .collect()
@@ -2311,10 +2389,22 @@ fn recovery_splits_fills_around_an_amend_that_tightened_the_limit() {
         // on the parent and the child)
         for (missed, state, total, on_parent, on_child) in [
             (vec![(old, "0.001")], "canceled", "0.003", 10, 0),
-            (vec![(old, "0.001"), (new, "0.002")], "filled", "0.003", 10, 20),
+            (
+                vec![(old, "0.001"), (new, "0.002")],
+                "filled",
+                "0.003",
+                10,
+                20,
+            ),
             (vec![(new, "0.001")], "canceled", "0.003", 0, 10),
             // A price improvement before a fill at the old limit is also old.
-            (vec![(new, "0.001"), (old, "0.001")], "canceled", "0.003", 20, 0),
+            (
+                vec![(new, "0.001"), (old, "0.001")],
+                "canceled",
+                "0.003",
+                20,
+                0,
+            ),
             // The fills used up the smaller total, so no child ever rested.
             (vec![(old, "0.001")], "filled", "0.001", 10, 0),
         ] {
@@ -2383,7 +2473,8 @@ fn recovery_splits_fills_around_an_amend_that_tightened_the_limit() {
                 })
                 .collect();
             let filled = btc_spot_units().format_lots(on_parent + on_child);
-            let status = json!({"ordId":"oid","state":state,"px":new,"sz":total,"accFillSz":filled});
+            let status =
+                json!({"ordId":"oid","state":state,"px":new,"sz":total,"accFillSz":filled});
 
             // The first read lacks the oldest fill, so it settles nothing.
             let mut events = vec![];

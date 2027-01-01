@@ -194,7 +194,12 @@ fn run_confirm_worker<R: Kuru2SlotReader>(
 
         match cmd_rx.recv_timeout(wait) {
             Ok(order_id) => {
-                enqueue_confirm(order_id, &mut pending_confirms, &mut cooldowns, Instant::now());
+                enqueue_confirm(
+                    order_id,
+                    &mut pending_confirms,
+                    &mut cooldowns,
+                    Instant::now(),
+                );
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -360,12 +365,30 @@ mod tests {
         let t0 = Instant::now();
 
         enqueue_confirm(41, &mut pending, &mut cooldowns, t0);
-        process_pending_confirms(&reader, &ctx, &config, &shutdown, &mut pending, &mut cooldowns, &tx, t0);
+        process_pending_confirms(
+            &reader,
+            &ctx,
+            &config,
+            &shutdown,
+            &mut pending,
+            &mut cooldowns,
+            &tx,
+            t0,
+        );
         assert!(rx.try_recv().is_err());
         assert_eq!(pending[&41].attempts, 1);
 
         let t1 = t0 + Duration::from_millis(10);
-        process_pending_confirms(&reader, &ctx, &config, &shutdown, &mut pending, &mut cooldowns, &tx, t1);
+        process_pending_confirms(
+            &reader,
+            &ctx,
+            &config,
+            &shutdown,
+            &mut pending,
+            &mut cooldowns,
+            &tx,
+            t1,
+        );
         assert!(rx.try_recv().is_err());
         assert!(pending.is_empty());
         assert!(cooldowns.contains_key(&41));
@@ -378,19 +401,46 @@ mod tests {
         fail_reads.store(true, Ordering::Relaxed);
         let t2 = t1 + config.cooldown + Duration::from_millis(1);
         enqueue_confirm(41, &mut pending, &mut cooldowns, t2);
-        process_pending_confirms(&reader, &ctx, &config, &shutdown, &mut pending, &mut cooldowns, &tx, t2);
+        process_pending_confirms(
+            &reader,
+            &ctx,
+            &config,
+            &shutdown,
+            &mut pending,
+            &mut cooldowns,
+            &tx,
+            t2,
+        );
         assert!(rx.try_recv().is_err());
 
         // Once RPC succeeds and chain cleared slot 0, confirmation fires immediately.
         fail_reads.store(false, Ordering::Relaxed);
         slots.lock().unwrap()[0] = 0;
         let t3 = t2 + Duration::from_millis(10);
-        process_pending_confirms(&reader, &ctx, &config, &shutdown, &mut pending, &mut cooldowns, &tx, t3);
+        process_pending_confirms(
+            &reader,
+            &ctx,
+            &config,
+            &shutdown,
+            &mut pending,
+            &mut cooldowns,
+            &tx,
+            t3,
+        );
         assert_eq!(rx.try_recv().unwrap(), VenueOrderId::from("41"));
 
         // Order already absent from SlotBook confirms immediately.
         enqueue_confirm(999, &mut pending, &mut cooldowns, t3);
-        process_pending_confirms(&reader, &ctx, &config, &shutdown, &mut pending, &mut cooldowns, &tx, t3);
+        process_pending_confirms(
+            &reader,
+            &ctx,
+            &config,
+            &shutdown,
+            &mut pending,
+            &mut cooldowns,
+            &tx,
+            t3,
+        );
         assert_eq!(rx.try_recv().unwrap(), VenueOrderId::from("999"));
     }
 }

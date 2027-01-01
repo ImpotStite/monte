@@ -79,10 +79,7 @@ fn shutdown_reason() -> RejectReason {
 pub(crate) enum SendOutcome {
     /// A node took the transaction, or may have: its status decides. It went
     /// out at `started`.
-    Sent {
-        tx: SentTx,
-        started: Timestamp,
-    },
+    Sent { tx: SentTx, started: Timestamp },
     /// Nothing landed: refused before sending (`started` `None`), or by
     /// every node.
     Refused {
@@ -415,10 +412,7 @@ impl TxSender {
         // Timed from here: after the blockhash fetch and the signing.
         let started = now_timestamp_ns();
         match self.broadcast(&tx, &sent).await {
-            Broadcast::Accepted => SendOutcome::Sent {
-                tx: sent,
-                started,
-            },
+            Broadcast::Accepted => SendOutcome::Sent { tx: sent, started },
             Broadcast::Refused {
                 reason,
                 failing,
@@ -449,15 +443,13 @@ impl TxSender {
                 .await
             {
                 Ok((tx, sent)) => match self.broadcast(&tx, &sent).await {
-                    Broadcast::Accepted => {
-                        match self.wait_landed(&tx, &sent, deadline).await? {
-                            Some((slot, None)) => return Ok(slot),
-                            Some((_, Some(err))) => {
-                                return Err(format!("Phoenix cancel-all failed: {err}"));
-                            }
-                            None => continue,
+                    Broadcast::Accepted => match self.wait_landed(&tx, &sent, deadline).await? {
+                        Some((slot, None)) => return Ok(slot),
+                        Some((_, Some(err))) => {
+                            return Err(format!("Phoenix cancel-all failed: {err}"));
                         }
-                    }
+                        None => continue,
+                    },
                     Broadcast::Refused { reason, .. } => reason,
                 },
                 Err(reason) => reason,

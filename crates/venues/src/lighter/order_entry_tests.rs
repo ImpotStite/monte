@@ -746,10 +746,7 @@ fn a_refused_signature_is_fatal() {
 fn a_rate_limited_send_rejects_as_rate_limited() {
     for (code, message) in [
         (super::orders::RATE_LIMITED, "429 Too Many Requests"),
-        (
-            super::orders::TOO_MANY_REQUESTS,
-            "not enough volume quota",
-        ),
+        (super::orders::TOO_MANY_REQUESTS, "not enough volume quota"),
     ] {
         let mut orders = orders();
         orders
@@ -1160,12 +1157,25 @@ fn a_lost_connection_rejects_what_never_went_out_and_settles_the_rest() {
     send(&mut orders, &cancel_all);
     let mut recovery = Recovery::start(&mut orders, RecoveryLimits::default()).unwrap();
     recovery.episode.reply(Reply::Connected).unwrap();
-    let history = vec![order_json(first, 281_474_976_710_700, "canceled", "2500.0", "500.0")];
+    let history = vec![order_json(
+        first,
+        281_474_976_710_700,
+        "canceled",
+        "2500.0",
+        "500.0",
+    )];
     let (events, _) = recovery
         .reconcile(&mut orders, Some(vec![]), Some(history), Some(vec![]), NOW)
         .unwrap();
     assert!(events.is_empty());
-    let trades = vec![trade_json(8, first, 281_474_976_710_700, Side::Buy, "500.0", true)];
+    let trades = vec![trade_json(
+        8,
+        first,
+        281_474_976_710_700,
+        Side::Buy,
+        "500.0",
+        true,
+    )];
     let (events, _) = recovery
         .reconcile(&mut orders, Some(vec![]), Some(vec![]), Some(trades), NOW)
         .unwrap();
@@ -1249,8 +1259,7 @@ impl WsSend {
                 self.data["tx_info"].clone(),
             )];
         }
-        let types: Vec<u8> =
-            serde_json::from_str(self.data["tx_types"].as_str().unwrap()).unwrap();
+        let types: Vec<u8> = serde_json::from_str(self.data["tx_types"].as_str().unwrap()).unwrap();
         let infos: Vec<String> =
             serde_json::from_str(self.data["tx_infos"].as_str().unwrap()).unwrap();
         types
@@ -1726,7 +1735,9 @@ impl MockApi {
                         ("504 Gateway Timeout", r#"{"code":21104}"#.into())
                     }
                     Some(body) if body == "malformed" => ("200 OK", r#"{"code":"#.into()),
-                    Some(body) if body == "throttle" => ("429 Too Many Requests", "slow down".into()),
+                    Some(body) if body == "throttle" => {
+                        ("429 Too Many Requests", "slow down".into())
+                    }
                     Some(body) => ("200 OK", body.to_string()),
                     None => (
                         "404 Not Found",
@@ -2065,9 +2076,13 @@ fn queued_submits_go_out_in_one_sendtxbatch() {
 
     // Pipeline two submits, then refuse the first so the worker pauses for a
     // nonce refresh until the second's reply empties the in-flight window.
-    venue.submit(submit("o1", Side::Buy, 0.0098, 2500.0)).unwrap();
+    venue
+        .submit(submit("o1", Side::Buy, 0.0098, 2500.0))
+        .unwrap();
     let _ = socket.expect_send();
-    venue.submit(submit("o2", Side::Buy, 0.0098, 2500.0)).unwrap();
+    venue
+        .submit(submit("o2", Side::Buy, 0.0098, 2500.0))
+        .unwrap();
     let _ = socket.expect_send();
 
     socket.release_next_send();
@@ -2256,7 +2271,17 @@ fn trades_since_excludes_trades_older_than_since_ms_on_the_final_page() {
     let since_ms = 1_790_000_100_000u64;
     // Page 1: full page (100 trades) all >= since_ms, with a next_cursor.
     let page1: Vec<Value> = (0..100i64)
-        .map(|i| trade_json_at(1000 - i, 10, 700, Side::Buy, "10.0", true, since_ms + 500 - i as u64))
+        .map(|i| {
+            trade_json_at(
+                1000 - i,
+                10,
+                700,
+                Side::Buy,
+                "10.0",
+                true,
+                since_ms + 500 - i as u64,
+            )
+        })
         .collect();
     // Page 2: full page (100 trades) with two trades >= since_ms (including
     // exact boundary) and 98 older trades < since_ms, plus a next_cursor that
@@ -2381,7 +2406,10 @@ fn reconnect_recovery_ignores_recent_prior_run_trade_within_lookback_window() {
     let startup_ms = now_timestamp_ns() / 1_000_000;
     let prior_trade = trade_json_at(98, 42, 640, Side::Sell, "500.0", true, startup_ms);
     // Startup reads recent trades and seeds `seen_trades` with trade 98.
-    api.reply("trades", json!({"code": 200, "trades": [prior_trade.clone()]}));
+    api.reply(
+        "trades",
+        json!({"code": 200, "trades": [prior_trade.clone()]}),
+    );
     let (mut venue, index) = trading_with_a_partial_fill(&socket, &api, Duration::from_secs(2));
     let recovery_now_ms = now_timestamp_ns() / 1_000_000;
     api.reply("nextNonce", json!({"code": 200, "nonce": 41}));
@@ -2630,7 +2658,8 @@ fn every_request_is_timed_sent_or_not() {
         sent_window += socket.expect_send().txs().len();
     }
     // Drain the 16 window timings.
-    let window_timings = crate::worker::wait_for_timings(&mut venue, super::orders::MAX_IN_FLIGHT_TXS);
+    let window_timings =
+        crate::worker::wait_for_timings(&mut venue, super::orders::MAX_IN_FLIGHT_TXS);
     assert!(window_timings.iter().all(|(_, sent)| *sent));
 
     // While the in-flight window is full:
@@ -2904,7 +2933,10 @@ fn pipelined_refusal_pauses_and_rereads_nonce_after_later_batch_settles() {
         )
         .unwrap();
     assert_eq!(evs.len(), 1);
-    assert!(orders.needs_nonce(), "must re-read nonce after pipelined refusal");
+    assert!(
+        orders.needs_nonce(),
+        "must re-read nonce after pipelined refusal"
+    );
     assert!(orders.has_in_flight());
 
     let evs2 = orders
@@ -2987,7 +3019,10 @@ fn pipelined_batch_caps_at_remaining_in_flight_window() {
     }
     let second = take(&mut orders);
     assert_eq!(second.txs.len(), super::orders::MAX_IN_FLIGHT_TXS - 10);
-    assert_eq!(orders.in_flight_tx_count(), super::orders::MAX_IN_FLIGHT_TXS);
+    assert_eq!(
+        orders.in_flight_tx_count(),
+        super::orders::MAX_IN_FLIGHT_TXS
+    );
     assert!(!orders.can_send());
     assert!(orders.has_queued_requests());
 
@@ -3174,7 +3209,8 @@ fn flush_consumes_ready_refill_before_signing_queued_order() {
     let mut o = orders();
     let (mut refill, finish) = super::signing::refill::Refill::controlled();
     o.start_refill(&mut refill).unwrap();
-    o.submit(&submit("maker", Side::Buy, 0.0098, 2500.), NOW).unwrap();
+    o.submit(&submit("maker", Side::Buy, 0.0098, 2500.), NOW)
+        .unwrap();
     finish();
     assert!(o.take_for_flush(&mut refill, 0, NOW).unwrap().is_some());
     assert!(!refill.busy());
@@ -3190,7 +3226,8 @@ fn flush_consumes_ready_refill_before_signing_queued_order() {
 async fn split_refill_replenishes_only_the_depleted_taker() {
     let mut o = split_orders();
     while o.precompute_one().unwrap() {}
-    o.submit(&ioc("taker", Side::Buy, 0.0102, 2500.), NOW).unwrap();
+    o.submit(&ioc("taker", Side::Buy, 0.0102, 2500.), NOW)
+        .unwrap();
     assert!(o.take_for(1, NOW).unwrap().is_some());
     assert!(!o.signer().needs_precompute());
     assert!(o.needs_precompute());
@@ -3419,7 +3456,8 @@ fn an_early_nonce_read_waits_for_transactions_still_executing() {
     assert!(o.nonce_unknown(1));
     assert!(!o.early_refresh_needed(1), "both sends await a reply");
     for batch in &batches {
-        o.on_send_reply_for(&batch.id, accepted(batch), NOW).unwrap();
+        o.on_send_reply_for(&batch.id, accepted(batch), NOW)
+            .unwrap();
     }
     assert!(!o.early_refresh_needed(1), "the second is still executing");
     o.submit(&ioc("third", Side::Buy, 0.0102, 2500.), NOW)
@@ -3449,7 +3487,10 @@ fn an_early_nonce_read_waits_for_recovery_cancels_still_pending() {
     r.finish(&mut o);
     events(&mut o, tx_outcome(&second.txs[0].hash, 0, ""));
     assert!(o.nonce_unknown(1));
-    assert!(!o.early_refresh_needed(1), "the first cancel may still execute");
+    assert!(
+        !o.early_refresh_needed(1),
+        "the first cancel may still execute"
+    );
     assert!(!o.early_refresh_needed(0), "the maker key's nonce is known");
     events(&mut o, tx_outcome(&first.txs[0].hash, 2, ""));
     assert!(o.early_refresh_needed(1));
@@ -3632,8 +3673,10 @@ fn recover_split_maker(refuse: bool) {
     );
     socket.close();
     // A stalled secondary handshake cannot delay protection on the maker key.
-    let sweep = api.try_expect("sendTx", Duration::from_secs(1))
-        .expect("maker cancel blocked by taker handshake").txs();
+    let sweep = api
+        .try_expect("sendTx", Duration::from_secs(1))
+        .expect("maker cancel blocked by taker handshake")
+        .txs();
     release.send(()).unwrap();
     assert_eq!(sweep[0].1["Nonce"], 41);
     assert_eq!(sweep[0].1["ApiKeyIndex"], 6);
@@ -3678,13 +3721,19 @@ fn lost_split_key_ioc_is_resolved_by_a_cancel_on_the_taker_key() {
         market_index: MARKET,
         index: sweep[0].1["Index"].as_i64().unwrap(),
     };
-    let context = super::tx::TxContext { api_key_index: 5, ..CONTEXT };
+    let context = super::tx::TxContext {
+        api_key_index: 5,
+        ..CONTEXT
+    };
     let hash = hex::encode(cancel.message_hash(
         &context,
         sweep[0].1["Nonce"].as_i64().unwrap(),
         sweep[0].1["ExpiredAt"].as_i64().unwrap(),
     ));
-    api.reply("tx", json!({"code":200, "hash":hash, "status":2, "event_info":"{}"}));
+    api.reply(
+        "tx",
+        json!({"code":200, "hash":hash, "status":2, "event_info":"{}"}),
+    );
     api.release_sends();
     let events = wait_for_events(&mut venue, |events| !events.is_empty());
     assert!(
@@ -4216,10 +4265,13 @@ fn recovery_keeps_socket_only_closure_across_another_disconnect() {
     let trade = trade_json(2, index, 700, Side::Buy, "500.0", true);
     socket.send(trades(vec![trade.clone(), trade]));
     let events = wait_for_events(&mut venue, |events| events.len() >= 2);
-    assert!(matches!(
-        events.as_slice(),
-        [OrderEvent::Filled { quantity, .. }, OrderEvent::Expired { .. }] if *quantity == 500.0
-    ), "{events:?}");
+    assert!(
+        matches!(
+            events.as_slice(),
+            [OrderEvent::Filled { quantity, .. }, OrderEvent::Expired { .. }] if *quantity == 500.0
+        ),
+        "{events:?}"
+    );
     assert!(venue.check_health().is_ok());
 }
 
@@ -4244,7 +4296,13 @@ fn recovery_subscription_evidence_cannot_certify_rest_coverage() {
     assert_eq!(events.len(), 2);
     assert_eq!(recovery.episode.step, Some(Step::Read));
     let (events, _) = recovery
-        .reconcile(&mut orders, Some(vec![]), Some(vec![]), Some(vec![trade]), NOW)
+        .reconcile(
+            &mut orders,
+            Some(vec![]),
+            Some(vec![]),
+            Some(vec![trade]),
+            NOW,
+        )
         .unwrap();
     assert!(events.is_empty());
     assert_eq!(recovery.episode.step, Some(Step::Position));
@@ -4271,9 +4329,18 @@ fn later_recovery_validates_trades_even_after_the_order_is_gone() {
         let mut recovery = Recovery::start(&mut orders, RecoveryLimits::default()).unwrap();
         recovery.episode.reply(Reply::Connected).unwrap();
         let err = recovery
-            .reconcile(&mut orders, Some(vec![]), Some(vec![]), Some(vec![changed.clone()]), NOW)
+            .reconcile(
+                &mut orders,
+                Some(vec![]),
+                Some(vec![]),
+                Some(vec![changed.clone()]),
+                NOW,
+            )
             .unwrap_err();
-        assert!(err.message().contains("conflicting trade ID"), "{field}: {err}");
+        assert!(
+            err.message().contains("conflicting trade ID"),
+            "{field}: {err}"
+        );
         assert!(orders.on_message(&trades(vec![changed]), NOW).is_err());
         assert_eq!(orders.position(), position);
     }
@@ -4292,9 +4359,11 @@ fn recovery_checks_the_whole_trade_batch_before_mutating_inventory() {
     let first = trade_json(1, index, 700, Side::Buy, "500.0", true);
     let mut invalid = trade_json(2, index, 700, Side::Buy, "500.0", true);
     invalid["price"] = json!("invalid");
-    assert!(recovery
-        .reconcile(&mut orders, None, None, Some(vec![first, invalid]), NOW)
-        .is_err());
+    assert!(
+        recovery
+            .reconcile(&mut orders, None, None, Some(vec![first, invalid]), NOW)
+            .is_err()
+    );
     assert_eq!(orders.position(), 0);
     assert!(!recovery.episode.manager.tracks_trade("1"));
 }
@@ -4321,9 +4390,12 @@ fn socket_update_supersedes_a_stalled_recovery_position_check() {
     let socket = MockSocket::start();
     let api = MockApi::start();
     let (mut venue, index) = trading_with_a_partial_fill(&socket, &api, Duration::from_secs(3));
-    api.reply("accountInactiveOrders", json!({"orders": [
-        order_json(index, 700, "canceled", "2500.0", "1000.0")
-    ]}));
+    api.reply(
+        "accountInactiveOrders",
+        json!({"orders": [
+            order_json(index, 700, "canceled", "2500.0", "1000.0")
+        ]}),
+    );
     api.reply("account", account_reply("1000.0"));
     let hold = api.hold_next("account");
     socket.close();
@@ -4394,9 +4466,12 @@ fn lost_rest_sweep_does_not_block_sends_after_a_live_refusal() {
     let (mut venue, index) = trading_with_a_partial_fill(&socket, &api, Duration::from_secs(3));
     api.replies("sendTx", vec![json!("disconnect"), json!("accept")]);
     api.replies("nextNonce", vec![json!({"nonce":41}), json!({"nonce":42})]);
-    api.reply("accountInactiveOrders", json!({"orders": [
-        order_json(index, 700, "canceled", "2500.0", "1000.0")
-    ]}));
+    api.reply(
+        "accountInactiveOrders",
+        json!({"orders": [
+            order_json(index, 700, "canceled", "2500.0", "1000.0")
+        ]}),
+    );
     api.reply("account", account_reply("1000.0"));
     socket.close();
     for nonce in [41, 42] {
@@ -4406,10 +4481,14 @@ fn lost_rest_sweep_does_not_block_sends_after_a_live_refusal() {
     api.expect("account");
     socket.wait_for_live_heartbeat();
     socket.send_replies(vec![json!({"error":{"code":21739,"message":"margin"}})]);
-    venue.submit(submit("o2", Side::Buy, 0.0098, 2500.0)).unwrap();
+    venue
+        .submit(submit("o2", Side::Buy, 0.0098, 2500.0))
+        .unwrap();
     assert_eq!(socket.expect_send().txs()[0].1["Nonce"], 43);
     wait_for_events(&mut venue, |events| !events.is_empty());
-    venue.submit(submit("o3", Side::Buy, 0.0098, 2500.0)).unwrap();
+    venue
+        .submit(submit("o3", Side::Buy, 0.0098, 2500.0))
+        .unwrap();
     assert_eq!(socket.expect_send().txs()[0].1["Nonce"], 43);
 }
 
@@ -4714,13 +4793,18 @@ fn recover_from_original_cancel(first_reply: &str) {
     let sweep = api.expect_send().txs();
     api.reply("nextNonce", json!({"nonce":41}));
     assert_eq!(place[0].1["Nonce"], sweep[0].1["Nonce"]);
-    let cancel = super::tx::Tx::CancelAllOrders { market_index: Some(MARKET) };
+    let cancel = super::tx::Tx::CancelAllOrders {
+        market_index: Some(MARKET),
+    };
     let hash = hex::encode(cancel.message_hash(
         &CONTEXT,
         sweep[0].1["Nonce"].as_i64().unwrap(),
         sweep[0].1["ExpiredAt"].as_i64().unwrap(),
     ));
-    api.reply("tx", json!({"code":200, "hash":hash, "status":2, "event_info":"{}"}));
+    api.reply(
+        "tx",
+        json!({"code":200, "hash":hash, "status":2, "event_info":"{}"}),
+    );
     api.release_sends();
     if first_reply != "accept" {
         // The original cancel consumed nonce 40. Only its history can
@@ -4741,9 +4825,11 @@ fn recover_from_original_cancel(first_reply: &str) {
     );
     socket.wait_for_live_heartbeat();
     // There may be several concurrent lookups. Their arrival order is arbitrary.
-    assert!(api.requests.try_iter().any(|r| {
-        r.path == "tx" && r.fields["by"] == "hash" && r.fields["value"] == hash
-    }));
+    assert!(
+        api.requests
+            .try_iter()
+            .any(|r| { r.path == "tx" && r.fields["by"] == "hash" && r.fields["value"] == hash })
+    );
     assert!(venue.check_health().is_ok());
 }
 
@@ -4810,7 +4896,10 @@ async fn transaction_lookup_requires_matching_hash_and_success_code() {
     for _ in 0..3 {
         assert!(rest.transaction("expected").await.unwrap().is_none());
     }
-    assert_eq!(rest.transaction("expected").await.unwrap().unwrap()["status"], 0);
+    assert_eq!(
+        rest.transaction("expected").await.unwrap().unwrap()["status"],
+        0
+    );
 }
 
 #[test]
@@ -4985,7 +5074,8 @@ fn accepted_cancel_precedes_uncertain_send_without_discarding_its_evidence() {
 fn sweep_signed_after_removal_still_checks_the_original_nonce() {
     let mut o = orders();
     for id in ["first", "second"] {
-        o.submit(&submit(id, Side::Buy, 0.0098, 2500.), NOW).unwrap();
+        o.submit(&submit(id, Side::Buy, 0.0098, 2500.), NOW)
+            .unwrap();
     }
     let nonce = take(&mut o).txs[0].nonce;
     o.lose_connection(NOW);
@@ -5009,7 +5099,10 @@ fn sweep_signed_after_removal_still_checks_the_original_nonce() {
     let err = r
         .reconcile(&mut o, Some(vec![]), Some(vec![]), Some(vec![]), NOW)
         .unwrap_err();
-    assert!(err.message().contains("conflicting Lighter transaction outcomes"));
+    assert!(
+        err.message()
+            .contains("conflicting Lighter transaction outcomes")
+    );
 }
 
 #[test]
@@ -5106,7 +5199,12 @@ fn full_batch_can_settle_from_transaction_history_before_deadline() {
     drop(read);
     api.expect_send();
     let (sent, flushed) = std_mpsc::channel();
-    socket.connections.lock().unwrap().last().unwrap()
+    socket
+        .connections
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
         .send(MockAction::TextAndConfirm(
             json!({"error":{"code":20001,"message":"connection lost"}}),
             sent,

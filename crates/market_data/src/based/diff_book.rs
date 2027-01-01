@@ -1,14 +1,14 @@
 //! Recording a Based diff-depth book, reusing [`crate::binance::book_sync::BookSync`]
 //! and [`crate::local_book::LocalBook`].
 
-use crate::binance::depth_snapshot::{SnapshotRequest, SnapshotResult};
 use super::{BasedEvent, BasedPayload, BookStream, CategoryApp, VENUE, WsDepth, levels_from_ws};
 use crate::binance::book_sync::{BookSync, DepthDiff, DepthSequencing, DiffOutcome};
+use crate::binance::depth_snapshot::{SnapshotRequest, SnapshotResult};
+use crate::binance::level_changes;
 use crate::level_events::Level;
 use crate::local_book::LocalBook;
 use crate::recorder_common::{next_image_ns, now_timestamp_ns, timestamp_ms_to_ns};
 use anyhow::Result;
-use crate::binance::level_changes;
 use monte_venues::based::Category;
 use tokio::time::{Duration, Instant};
 
@@ -36,7 +36,6 @@ impl DiffBook {
             last_book_received_ns: None,
         })
     }
-
 }
 
 impl CategoryApp {

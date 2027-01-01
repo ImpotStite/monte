@@ -120,7 +120,10 @@ fn resolves_aero_whype_kntq_as_inverted_kntqhype() {
     assert_eq!(def.quote, "HYPE");
     assert_eq!(def.base_token, ELYSIUM_WRAPPED_NATIVE);
     assert_eq!(def.quote_token, KNTQ);
-    assert_eq!((def.fee, def.unstaked_fee, def.tick_spacing), (2168, 0, 200));
+    assert_eq!(
+        (def.fee, def.unstaked_fee, def.tick_spacing),
+        (2168, 0, 200)
+    );
     assert!(def.inverted);
 }
 
@@ -138,7 +141,13 @@ fn resolves_aero_usdc_whype_as_inverted_hypeusdc() {
         tick_spacing: 100,
         listed_pool: pool,
     };
-    let def = block_on(fetch_definition(&views, ELYSIUM_CHAIN_ID, ELYSIUM_FACTORY, pool)).unwrap();
+    let def = block_on(fetch_definition(
+        &views,
+        ELYSIUM_CHAIN_ID,
+        ELYSIUM_FACTORY,
+        pool,
+    ))
+    .unwrap();
     assert_eq!(def.instrument, "SLIPSTREAM.99901.HYPEUSDC_100");
     assert_eq!((def.base_decimals, def.quote_decimals), (6, 18));
     assert!(def.inverted);
@@ -206,11 +215,17 @@ fn resolves_base_aerodrome_weth_usdc() {
     assert_eq!(def.instrument, "SLIPSTREAM.8453.ETHUSDC_100");
     assert_eq!(def.base, "ETH");
     assert_eq!(def.quote, "USDC");
-    assert_eq!((def.fee, def.unstaked_fee, def.tick_spacing), (131, 100_000, 100));
+    assert_eq!(
+        (def.fee, def.unstaked_fee, def.tick_spacing),
+        (131, 100_000, 100)
+    );
     assert!(!def.inverted);
     let json = serde_json::to_string(&def).unwrap();
     assert!(!json.contains("\"inverted\""), "{json}");
-    assert_eq!(serde_json::from_str::<MarketDefinition>(&json).unwrap(), def);
+    assert_eq!(
+        serde_json::from_str::<MarketDefinition>(&json).unwrap(),
+        def
+    );
 }
 
 #[test]
@@ -230,7 +245,10 @@ fn fetch_definition_and_resolve_reject_unsupported_chains_and_bad_addresses_upfr
             WHYPE_KNTQ_POOL,
         ))
         .unwrap_err();
-        assert!(err.contains("Slipstream") || err.contains("SLIPSTREAM"), "{err}");
+        assert!(
+            err.contains("Slipstream") || err.contains("SLIPSTREAM"),
+            "{err}"
+        );
 
         let err = resolve(
             non_slipstream,
@@ -257,8 +275,12 @@ fn fetch_definition_and_resolve_reject_unsupported_chains_and_bad_addresses_upfr
         assert!(err.contains("SLIPSTREAM"), "{err}");
     }
 
-    for bad_factory in ["0x0000000000000000000000000000000000000000", "not-an-address"] {
-        let err = block_on(fetch_chain_pool(&PanicViews, bad_factory, WHYPE_KNTQ_POOL)).unwrap_err();
+    for bad_factory in [
+        "0x0000000000000000000000000000000000000000",
+        "not-an-address",
+    ] {
+        let err =
+            block_on(fetch_chain_pool(&PanicViews, bad_factory, WHYPE_KNTQ_POOL)).unwrap_err();
         assert!(err.contains("factory"), "{err}");
     }
 }
@@ -273,12 +295,16 @@ fn wrong_factory_short_circuits_and_abi_bounds_are_enforced() {
             if to.eq_ignore_ascii_case(WHYPE_KNTQ_POOL) {
                 if sel == &encode_call("factory()", &[])[..4] {
                     return Ok(address_word(
-                        &parse_contract_address("0x1111111111111111111111111111111111111111").unwrap(),
+                        &parse_contract_address("0x1111111111111111111111111111111111111111")
+                            .unwrap(),
                     )
                     .to_vec());
                 }
                 if sel == &encode_call("token0()", &[])[..4] {
-                    return Ok(address_word(&parse_contract_address(ELYSIUM_WRAPPED_NATIVE).unwrap()).to_vec());
+                    return Ok(address_word(
+                        &parse_contract_address(ELYSIUM_WRAPPED_NATIVE).unwrap(),
+                    )
+                    .to_vec());
                 }
                 if sel == &encode_call("token1()", &[])[..4] {
                     return Ok(address_word(&parse_contract_address(KNTQ).unwrap()).to_vec());
@@ -350,7 +376,10 @@ fn wrong_factory_short_circuits_and_abi_bounds_are_enforced() {
                     return Ok(self.factory_bytes.clone());
                 }
                 if sel == &encode_call("token0()", &[])[..4] {
-                    return Ok(address_word(&parse_contract_address(ELYSIUM_WRAPPED_NATIVE).unwrap()).to_vec());
+                    return Ok(address_word(
+                        &parse_contract_address(ELYSIUM_WRAPPED_NATIVE).unwrap(),
+                    )
+                    .to_vec());
                 }
                 if sel == &encode_call("token1()", &[])[..4] {
                     return Ok(address_word(&parse_address(self.token1_addr).unwrap()).to_vec());
@@ -392,7 +421,10 @@ fn wrong_factory_short_circuits_and_abi_bounds_are_enforced() {
     ))
     .err()
     .unwrap();
-    assert!(!err_non_empty_addr.contains("answers nothing"), "{err_non_empty_addr}");
+    assert!(
+        !err_non_empty_addr.contains("answers nothing"),
+        "{err_non_empty_addr}"
+    );
 
     let err_zero_token = block_on(fetch_v3_pool_views(
         &MalformedViews {
@@ -418,7 +450,10 @@ fn wrong_factory_short_circuits_and_abi_bounds_are_enforced() {
     ))
     .err()
     .unwrap();
-    assert!(err_same_tokens.contains("token0 equals token1"), "{err_same_tokens}");
+    assert!(
+        err_same_tokens.contains("token0 equals token1"),
+        "{err_same_tokens}"
+    );
 
     let err_tick_overflow = resolve(
         ELYSIUM_CHAIN_ID,
@@ -442,5 +477,8 @@ fn wrong_factory_short_circuits_and_abi_bounds_are_enforced() {
         },
     )
     .unwrap_err();
-    assert!(err_tick_overflow.contains("tick spacing"), "{err_tick_overflow}");
+    assert!(
+        err_tick_overflow.contains("tick spacing"),
+        "{err_tick_overflow}"
+    );
 }

@@ -371,7 +371,13 @@ impl CoinbaseOrders {
                         .accept(&order.client_order_id, Stamp::Local(now), &mut events)
                 }
                 CreateOrderReply::Rejected { reason } if !order.live.accepted() => {
-                    refuse(&mut order.live, &order.client_order_id, reason, Stamp::Local(now), &mut events)?;
+                    refuse(
+                        &mut order.live,
+                        &order.client_order_id,
+                        reason,
+                        Stamp::Local(now),
+                        &mut events,
+                    )?;
                     self.ledger.retire(&order.live);
                 }
                 _ => {}
@@ -593,7 +599,13 @@ impl CoinbaseOrders {
                     .unwrap_or_else(|| "order failed".into());
                 classify_create_failure(&detail, "")
             };
-            refuse(&mut order.live, &order.client_order_id, reason, stamp, &mut events)?;
+            refuse(
+                &mut order.live,
+                &order.client_order_id,
+                reason,
+                stamp,
+                &mut events,
+            )?;
             self.ledger.retire(&order.live);
             return Ok(events);
         }
@@ -677,7 +689,6 @@ impl CoinbaseOrders {
         self.ledger.retire(&order.live);
         Ok(events)
     }
-
 }
 
 /// End an order Coinbase refused. An IOC refused for lack of liquidity

@@ -23,6 +23,10 @@ use crate::{
         trade_price_crosses_order, validate_positive_finite,
     },
 };
+pub use activity::{VenueActivity, VenueActivityKind};
+pub(crate) use level_queue::LevelQueuePosition;
+use level_queue::{LevelBook, LevelFeed, QueueModel};
+pub use maker_rewards::{QualifyingOrders, RewardRanges, RewardSample};
 use monte_core::venue_capabilities::{
     FilledTotal, ModifySupport, VenueCapabilities, child_cancel_reaches_parent, modify_total_rule,
     venue_capabilities_for_instrument,
@@ -38,10 +42,6 @@ use monte_execution::{
 use monte_feed::{
     BookOrder, FeedBookLevel, OrderBookUpdate, TradeUpdate, remove_orders_crossed_by,
 };
-pub use activity::{VenueActivity, VenueActivityKind};
-pub(crate) use level_queue::LevelQueuePosition;
-use level_queue::{LevelBook, LevelFeed, QueueModel};
-pub use maker_rewards::{QualifyingOrders, RewardRanges, RewardSample};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Bound,
@@ -806,7 +806,10 @@ impl OrderBookExchangeSimulator {
         let submissions = self.pending_submissions.iter().map(|p| p.visible_timestamp);
         let cancels = self.pending_cancels.iter().map(|p| p.visible_timestamp);
         let replaces = self.pending_replaces.iter().map(|p| p.visible_timestamp);
-        let order_events = self.pending_order_events.iter().map(|p| p.visible_timestamp);
+        let order_events = self
+            .pending_order_events
+            .iter()
+            .map(|p| p.visible_timestamp);
         events
             .chain(submissions)
             .chain(cancels)
@@ -2024,7 +2027,8 @@ impl OrderBookExchangeSimulator {
             None,
         );
         let crossing_rests = !pending.immediate_or_cancel && self.crossing_orders_rest();
-        if !crossing_rests && (!pending.post_only || !matches!(self.queue_model, QueueModel::Clmm)) {
+        if !crossing_rests && (!pending.post_only || !matches!(self.queue_model, QueueModel::Clmm))
+        {
             self.match_crossing_order(pending.visible_timestamp, &local_order_id, pending.held);
         }
         if pending.immediate_or_cancel {
@@ -2736,7 +2740,10 @@ impl OrderBookExchangeSimulator {
     /// The old order of a refused modify, while the strategy has yet to
     /// receive the refusal and so may still cancel the new order `child`.
     fn unreported_refusal_parent(&self, child: &InternalOrderId) -> Option<InternalOrderId> {
-        let (_, parent) = self.unreported_refusals.iter().find(|(id, _)| id == child)?;
+        let (_, parent) = self
+            .unreported_refusals
+            .iter()
+            .find(|(id, _)| id == child)?;
         self.unreported_order_event(child)?;
         Some(parent.clone())
     }

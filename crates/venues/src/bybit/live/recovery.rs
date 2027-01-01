@@ -257,13 +257,9 @@ impl Session {
                     .linear_position(&symbol)
                     .await
                     .and_then(|size| units(size, step).map_err(|error| error.to_string()));
-                recovery.position(
-                    book,
-                    read,
-                    expected,
-                    Instant::now() >= deadline,
-                    |steps| format!("{:.8}", steps as f64 * step),
-                )
+                recovery.position(book, read, expected, Instant::now() >= deadline, |steps| {
+                    format!("{:.8}", steps as f64 * step)
+                })
             }
             Category::Spot => {
                 let tolerance = SPOT_BALANCE_TOLERANCE.max(expected.abs() * 1e-9);

@@ -385,9 +385,7 @@ fn envelope_archiver_writes_segments_spool_events_and_replays_with_exact_parity(
 
     let run =
         HistoricalReplayRun::from_paths(Some(root.clone()), [instrument.clone()], T0, END).unwrap();
-    let mut continuous_stream = run
-        .load_continuous_packet_stream(5_000_000_000)
-        .unwrap();
+    let mut continuous_stream = run.load_continuous_packet_stream(5_000_000_000).unwrap();
     let continuous_packets: Vec<MarketDataPacket> = continuous_stream.by_ref().collect();
     continuous_stream.take_error().unwrap();
     assert_eq!(continuous_packets, expected_packets);
@@ -506,7 +504,8 @@ fn envelope_archiver_fails_fast_on_archive_write_error() {
     let err = result.expect_err("archiver must fail fast on filesystem write failure");
     let rendered = format!("{err:#}");
     assert!(
-        rendered.contains("failed to archive message") && rendered.contains("md.binance.btcusdt.bbo"),
+        rendered.contains("failed to archive message")
+            && rendered.contains("md.binance.btcusdt.bbo"),
         "expected fail-fast archive write error, got: {rendered}"
     );
     let _ = fs::remove_dir_all(&root);
@@ -588,11 +587,8 @@ fn generic_replay_preserves_exact_live_packet_boundaries_for_same_timestamp_enve
     );
     assert_eq!(replayed, expected_packets);
 
-    let run =
-        HistoricalReplayRun::from_paths(Some(root.clone()), [instrument], T0, END).unwrap();
-    let mut stream = run
-        .load_continuous_packet_stream(1_000_000_000)
-        .unwrap();
+    let run = HistoricalReplayRun::from_paths(Some(root.clone()), [instrument], T0, END).unwrap();
+    let mut stream = run.load_continuous_packet_stream(1_000_000_000).unwrap();
     let continuous: Vec<MarketDataPacket> = stream.by_ref().collect();
     stream.take_error().unwrap();
     assert_eq!(continuous, expected_packets);
@@ -670,7 +666,10 @@ fn explicit_archive_source_and_channel_selects_external_over_native_binance() {
     .unwrap();
 
     let messages = vec![
-        (market_data_subject("binance", "btcusdt", "bbo"), bbo_payload),
+        (
+            market_data_subject("binance", "btcusdt", "bbo"),
+            bbo_payload,
+        ),
         (
             market_data_subject("ext_model", "monusdc", "default"),
             ext_model_payload,
@@ -826,12 +825,7 @@ fn envelope_archiver_rotates_expired_idle_partition_during_steady_traffic() {
         }
 
         // Send one message for the idle partition.
-        write!(
-            writer,
-            "MSG {idle_subject} 1 {}\r\n",
-            idle_payload.len()
-        )
-        .unwrap();
+        write!(writer, "MSG {idle_subject} 1 {}\r\n", idle_payload.len()).unwrap();
         writer.write_all(&idle_payload).unwrap();
         writer.write_all(b"\r\n").unwrap();
         writer.flush().unwrap();
@@ -1010,7 +1004,14 @@ fn canonical_wire_archive_preserves_unscaled_quantities_delta_batches_and_scales
         .iter()
         .map(|payload| expected_packet(payload).unwrap())
         .collect();
-    assert_eq!(expected_packets[0].updates()[0].as_book_snapshot().unwrap().bids[0].quantity(), 30.0);
+    assert_eq!(
+        expected_packets[0].updates()[0]
+            .as_book_snapshot()
+            .unwrap()
+            .bids[0]
+            .quantity(),
+        30.0
+    );
     assert_eq!(expected_packets[1].updates().len(), 4); // MultiLevel(2), MultiLevel(1), Trade, Scalar
 
     let messages: Vec<(String, Vec<u8>)> = envelopes

@@ -4,9 +4,9 @@ use super::Kuru2Market;
 use super::book::Levels;
 use crate::evm_abi::word_u128 as word;
 use crate::evm_rpc::EvmRpcClient;
+use anyhow::Result;
 use monte_venues::evm::abi::function_selector_hex as selector;
 use monte_venues::kuru2::views;
-use anyhow::Result;
 use serde_json::{Value as JsonValue, json};
 
 async fn call(rpc: &EvmRpcClient, to: &str, data: &str, block: JsonValue) -> Result<Vec<u8>> {

@@ -110,7 +110,10 @@ impl MarketInfo {
         if matches!(self.status.as_str(), "ONLINE" | "POST_ONLY") {
             return Ok(());
         }
-        Err(format!("Arcus {} is not trading ({})", self.market_display_name, self.status))
+        Err(format!(
+            "Arcus {} is not trading ({})",
+            self.market_display_name, self.status
+        ))
     }
 
     /// The market's terms, halted or not: a recorder waits for a halted market
@@ -214,7 +217,9 @@ mod tests {
     }
 
     fn id(market: &str) -> MarketId {
-        MarketId { market: market.into() }
+        MarketId {
+            market: market.into(),
+        }
     }
 
     #[test]
@@ -238,7 +243,10 @@ mod tests {
         for (def, (market_id, name, category, tick, step, min)) in defs.iter().zip(LISTED) {
             assert!(monte_core::is_perp_instrument(&def.instrument));
             assert_eq!((def.market.as_str(), def.market_id), (name, market_id));
-            assert_eq!((def.category.as_str(), def.quote.as_str()), (category, "USDG"));
+            assert_eq!(
+                (def.category.as_str(), def.quote.as_str()),
+                (category, "USDG")
+            );
             assert_eq!(def.tick_size, tick);
             assert_eq!(def.quantity_step, step);
             assert_eq!(def.min_quantity, min);

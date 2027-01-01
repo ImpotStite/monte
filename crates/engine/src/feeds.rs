@@ -165,10 +165,9 @@ impl Feeds {
         {
             return false;
         }
-        if let (Some(trade_ts), Some(book_ts)) = (
-            header.venue_timestamp_ns,
-            slot.last_book_venue_timestamp_ns,
-        ) && trade_ts <= book_ts
+        if let (Some(trade_ts), Some(book_ts)) =
+            (header.venue_timestamp_ns, slot.last_book_venue_timestamp_ns)
+            && trade_ts <= book_ts
         {
             return false;
         }
@@ -227,11 +226,7 @@ impl Feeds {
         }
     }
 
-    pub(crate) fn set_trade_policy_at(
-        &mut self,
-        index: FeedIndex,
-        policy: ResolvedFeedPolicy,
-    ) {
+    pub(crate) fn set_trade_policy_at(&mut self, index: FeedIndex, policy: ResolvedFeedPolicy) {
         let slot = &mut self.slots[index.get()];
         slot.trades_lead_the_book = policy.trades_lead_the_book;
         slot.trades_lead_the_book_by_sequence = policy.trades_lead_the_book_by_sequence;
@@ -255,11 +250,7 @@ impl Feeds {
 
     /// Build a feed for a new instrument, after every existing one. The
     /// caller checks it has none yet.
-    pub(crate) fn push(
-        &mut self,
-        feed: Feed,
-        policy: ResolvedFeedPolicy,
-    ) -> FeedIndex {
+    pub(crate) fn push(&mut self, feed: Feed, policy: ResolvedFeedPolicy) -> FeedIndex {
         let source = SourceExchange::from_instrument(feed.instrument());
         let index = FeedIndex(
             u32::try_from(self.slots.len()).expect("an engine holds fewer than 2^32 feeds"),
@@ -331,12 +322,15 @@ mod tests {
         let disabled = crate::FeedPolicyOverride {
             trades_lead_the_book: Some(false),
             ..Default::default()
-        }.resolve_for(&instrument);
+        }
+        .resolve_for(&instrument);
         assert_ne!(disabled, default);
         let idx = feeds.push(Feed::new(instrument), disabled);
         let trade = header("ATLAS.BTCUSDTP", Some(105), Some(1020));
         feeds.note_book_snapshot_header_at(
-            idx, true, Some(&header("ATLAS.BTCUSDTP", Some(100), Some(1000))),
+            idx,
+            true,
+            Some(&header("ATLAS.BTCUSDTP", Some(100), Some(1000))),
         );
         assert!(!feeds.should_apply_trade_impact_at(idx, Some(&trade)));
         feeds.set_trade_policy_at(idx, default);
@@ -347,10 +341,12 @@ mod tests {
 
         // Missing header or missing source_sequence never cleans.
         assert!(!feeds.should_apply_trade_impact_at(idx, None));
-        assert!(!feeds.should_apply_trade_impact_at(
-            idx,
-            Some(&header("ATLAS.BTCUSDTP", None, Some(200)))
-        ));
+        assert!(
+            !feeds.should_apply_trade_impact_at(
+                idx,
+                Some(&header("ATLAS.BTCUSDTP", None, Some(200)))
+            )
+        );
 
         // Seeded order_book snapshot at seq=100, ts=1000.
         feeds.note_book_snapshot_header_at(
@@ -372,10 +368,7 @@ mod tests {
         ));
 
         // Real-time bbo update (seq=None, ts=1050) blocks trades with ts <= 1050.
-        feeds.note_book_update_header_at(
-            idx,
-            Some(&header("ATLAS.BTCUSDTP", None, Some(1050))),
-        );
+        feeds.note_book_update_header_at(idx, Some(&header("ATLAS.BTCUSDTP", None, Some(1050))));
         assert!(!feeds.should_apply_trade_impact_at(
             idx,
             Some(&header("ATLAS.BTCUSDTP", Some(110), Some(1050)))
@@ -387,10 +380,12 @@ mod tests {
 
         // Empty unseed snapshot resets both watermarks.
         feeds.note_book_snapshot_header_at(idx, false, None);
-        assert!(feeds.should_apply_trade_impact_at(
-            idx,
-            Some(&header("ATLAS.BTCUSDTP", Some(1), Some(1)))
-        ));
+        assert!(
+            feeds.should_apply_trade_impact_at(
+                idx,
+                Some(&header("ATLAS.BTCUSDTP", Some(1), Some(1)))
+            )
+        );
 
         // Seeded snapshot with header == None also clears prior watermarks.
         feeds.note_book_snapshot_header_at(

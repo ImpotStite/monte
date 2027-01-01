@@ -18,11 +18,11 @@
 //! Spot sizes are in the base.
 
 mod live;
+#[cfg(test)]
+mod order_entry_tests;
 mod orders;
 pub(crate) mod signing;
 mod units;
-#[cfg(test)]
-mod order_entry_tests;
 
 pub use live::{OkxLiveConfig, OkxStartupInfo, connect_okx_live_venue, fetch_okx_account_uid};
 pub use signing::{OkxCredentials, api_key_fingerprint, ws_timestamp_now};
@@ -68,10 +68,11 @@ impl OkxNetwork {
 
 /// Extract a currency's `cashBal` (falling back to `eq`) from an OKX
 /// `/api/v5/account/balance` JSON response.
-pub(crate) fn extract_ccy_balance<'a>(balance_resp: &'a serde_json::Value, ccy: &str) -> Option<&'a str> {
-    balance_resp["data"]
-        .as_array()?
-        .first()?["details"]
+pub(crate) fn extract_ccy_balance<'a>(
+    balance_resp: &'a serde_json::Value,
+    ccy: &str,
+) -> Option<&'a str> {
+    balance_resp["data"].as_array()?.first()?["details"]
         .as_array()?
         .iter()
         .find(|d| d["ccy"].as_str() == Some(ccy))

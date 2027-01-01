@@ -8,8 +8,8 @@
 //! requests, settles orders, and cancels on a fatal all differ.
 
 use crate::worker::{CommandQueue, WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns};
-use monte_execution::{ExecutionError, RejectReason};
 use futures_util::{FutureExt, SinkExt, StreamExt};
+use monte_execution::{ExecutionError, RejectReason};
 use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;

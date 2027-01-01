@@ -264,7 +264,8 @@ pub struct StrategyRuntime {
     global_position_projectors: BTreeMap<String, GlobalPositionProjector>,
     pub(crate) max_order_price_deviation_bps: BTreeMap<InstrumentId, f64>,
     pub(crate) feeds_show_own_orders: bool,
-    pub(crate) own_venue_book_orders: Option<BTreeMap<InstrumentId, monte_signals::OwnRestingOrders>>,
+    pub(crate) own_venue_book_orders:
+        Option<BTreeMap<InstrumentId, monte_signals::OwnRestingOrders>>,
     /// Venues whose submits the rate-limit backoff mutes, which the engine
     /// sets before each cycle's Actors run.
     pub(crate) submit_muted_venues: BTreeSet<String>,
@@ -618,7 +619,11 @@ impl StrategyRuntime {
     /// To keep marked PnL unchanged, the caller must also offset the change
     /// in position value in `state.quote_pnl` at its reconciliation mark.
     /// Returns false without changing inventory if the quantity is not finite.
-    pub fn set_position_for_instrument(&mut self, instrument: &InstrumentId, position: f64) -> bool {
+    pub fn set_position_for_instrument(
+        &mut self,
+        instrument: &InstrumentId,
+        position: f64,
+    ) -> bool {
         if !position.is_finite() {
             return false;
         }
@@ -1173,9 +1178,10 @@ impl StrategyRuntime {
         if let OrderIntent::SubmitLimit { instrument, .. }
         | OrderIntent::SubmitIoc { instrument, .. }
         | OrderIntent::ModifyLimit { instrument, .. } = &intent
-            && self.actors.iter().any(|slot| {
-                &slot.instrument == instrument && slot.order_reference_price.is_some()
-            })
+            && self
+                .actors
+                .iter()
+                .any(|slot| &slot.instrument == instrument && slot.order_reference_price.is_some())
         {
             return self.cancel_blocked_replacement(intent);
         }
@@ -1711,9 +1717,7 @@ fn iteration_limits(
     if !(extra >= 0.0) {
         return Err(invalid(widen, "must be non-negative"));
     }
-    Ok(monte_actors::IterationLimits::quoter(
-        full_at, limit, extra,
-    ))
+    Ok(monte_actors::IterationLimits::quoter(full_at, limit, extra))
 }
 
 fn projector_owner(config: &GlobalPositionProjectorConfig, index: usize) -> String {

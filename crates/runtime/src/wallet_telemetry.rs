@@ -198,16 +198,15 @@ pub(crate) fn balance_reader(
             .ok_or_else(|| "Missing market address".to_owned())
     };
     let source = match config {
-        VenueConfig::AftermathPerps(v) => {
-            BalanceSource::AftermathPerps(monte_venues::aftermath_perps::balances::AftermathBalanceSource {
+        VenueConfig::AftermathPerps(v) => BalanceSource::AftermathPerps(
+            monte_venues::aftermath_perps::balances::AftermathBalanceSource {
                 api_url: v
                     .api_url
                     .clone()
                     .unwrap_or_else(|| "https://aftermath.finance".to_owned()),
-                graphql_url: v
-                    .graphql_url
-                    .clone()
-                    .unwrap_or_else(|| monte_venues::sui::chain::objects::MAINNET_GRAPHQL.to_owned()),
+                graphql_url: v.graphql_url.clone().unwrap_or_else(|| {
+                    monte_venues::sui::chain::objects::MAINNET_GRAPHQL.to_owned()
+                }),
                 account_object_id: v
                     .account_id
                     .clone()
@@ -221,8 +220,8 @@ pub(crate) fn balance_reader(
                     .as_ref()
                     .map(ToString::to_string)
                     .ok_or("Missing instrument")?,
-            })
-        }
+            },
+        ),
         VenueConfig::Kuru2(v) => BalanceSource::Kuru2 {
             market: required(&v.market_address)?,
             account_id: v.params.get("account_id").and_then(|v| v.as_u64()),
@@ -386,9 +385,8 @@ pub(crate) fn balance_reader(
                 .to_owned();
             let api_key = monte_venues::strategy_key::from_env_named(v.api_key_env())?;
             let api_secret = monte_venues::strategy_key::from_env_named(v.api_secret_env())?;
-            let def = monte_venues::binance::fetch_definition_blocking(
-                &rest_url, category, &symbol,
-            )?;
+            let def =
+                monte_venues::binance::fetch_definition_blocking(&rest_url, category, &symbol)?;
             BalanceSource::Binance {
                 rest_url,
                 category,
@@ -405,9 +403,8 @@ pub(crate) fn balance_reader(
             credentials: crate::bitget::bitget_credentials(v)?,
         },
         VenueConfig::Bybit(v) => {
-            let category = crate::bybit::bybit_category(
-                v.category.ok_or("Missing Bybit category")?,
-            );
+            let category =
+                crate::bybit::bybit_category(v.category.ok_or("Missing Bybit category")?);
             let symbol = v.symbol.clone().ok_or("Missing Bybit symbol")?;
             let rest_url = crate::bybit::bybit_network(v).rest_url().to_owned();
             let definition =
@@ -425,7 +422,10 @@ pub(crate) fn balance_reader(
             }
         }
         VenueConfig::Coinbase(v) => {
-            let product_id = v.product_id.as_deref().ok_or("Missing Coinbase product_id")?;
+            let product_id = v
+                .product_id
+                .as_deref()
+                .ok_or("Missing Coinbase product_id")?;
             let (base_currency, quote_currency) = crate::coinbase::coinbase_currencies(product_id)?;
             let signer = crate::coinbase::coinbase_signer(config, v)?;
             BalanceSource::Coinbase {
@@ -436,9 +436,10 @@ pub(crate) fn balance_reader(
             }
         }
         VenueConfig::Ondo(v) => BalanceSource::Ondo(ondo_account(v)?),
-        VenueConfig::Phoenix(_) => {
-            BalanceSource::Phoenix(crate::phoenix::phoenix_balance_params(config, address.clone())?)
-        }
+        VenueConfig::Phoenix(_) => BalanceSource::Phoenix(crate::phoenix::phoenix_balance_params(
+            config,
+            address.clone(),
+        )?),
         VenueConfig::Qfex(v) => {
             let rest_url = crate::qfex::qfex_endpoints(v).rest_url;
             let venue_symbol = v

@@ -326,8 +326,7 @@ pub fn resolve_market(
         }
         TardisExchange::Bitget => {
             expect_kind(exchange, &tardis_symbol, &ds.kind, "spot")?;
-            let id =
-                crate::bitget::instrument_id(crate::bitget::Category::Spot, &tardis_symbol)?;
+            let id = crate::bitget::instrument_id(crate::bitget::Category::Spot, &tardis_symbol)?;
             Ok(simple_def(exchange, tardis_symbol, id, MarketKind::Spot))
         }
         TardisExchange::BitgetFutures => {
@@ -344,8 +343,7 @@ pub fn resolve_market(
                      only linear perpetuals are supported"
                 ));
             }
-            let id =
-                crate::bitget::instrument_id(crate::bitget::Category::Perp, &tardis_symbol)?;
+            let id = crate::bitget::instrument_id(crate::bitget::Category::Perp, &tardis_symbol)?;
             Ok(simple_def(exchange, tardis_symbol, id, MarketKind::Perp))
         }
         TardisExchange::BybitSpot => {
@@ -414,8 +412,8 @@ pub fn resolve_market(
                 let core = tardis_symbol.strip_suffix("-PERP").ok_or_else(|| {
                     format!("Tardis crypto-com perp {tardis_symbol:?} does not end with -PERP")
                 })?;
-                let (base, quote) = split_known_quote(core, &["USDT", "USDC", "USD"])
-                    .ok_or_else(|| {
+                let (base, quote) =
+                    split_known_quote(core, &["USDT", "USDC", "USD"]).ok_or_else(|| {
                         format!(
                             "Tardis crypto-com perp {tardis_symbol:?} does not end with \
                              USD/USDT/USDC-PERP"
@@ -515,8 +513,7 @@ pub fn resolve_market(
             expect_kind(exchange, &tardis_symbol, &ds.kind, "spot")?;
             let (base, quote) = split_pair(&tardis_symbol, '-')?;
             let (base, quote) = (base.to_owned(), quote.to_owned());
-            let id =
-                crate::kucoin::instrument_id(crate::kucoin::Category::Spot, &base, &quote)?;
+            let id = crate::kucoin::instrument_id(crate::kucoin::Category::Spot, &base, &quote)?;
             Ok(MarketDefinition {
                 schema_version: DEFINITION_SCHEMA_VERSION,
                 instrument: id,
@@ -545,8 +542,7 @@ pub fn resolve_market(
                 crate::kucoin::canonical_base(base).to_owned(),
                 quote.to_owned(),
             );
-            let id =
-                crate::kucoin::instrument_id(crate::kucoin::Category::Perp, &base, &quote)?;
+            let id = crate::kucoin::instrument_id(crate::kucoin::Category::Perp, &base, &quote)?;
             Ok(MarketDefinition {
                 schema_version: DEFINITION_SCHEMA_VERSION,
                 instrument: id,
@@ -703,7 +699,12 @@ fn resolve_hyperliquid_fallback(
         });
     }
 
-    expect_kind(TardisExchange::Hyperliquid, tardis_symbol, ds_kind, "perpetual")?;
+    expect_kind(
+        TardisExchange::Hyperliquid,
+        tardis_symbol,
+        ds_kind,
+        "perpetual",
+    )?;
     if tardis_symbol.contains('-') || tardis_symbol.contains(':') {
         return Err(format!(
             "Hyperliquid builder-dex perp {tardis_symbol:?} requires Hyperliquid meta \
@@ -756,7 +757,10 @@ fn split_pair(pair: &str, sep: char) -> Result<(&str, &str), String> {
     Ok((first, second))
 }
 
-fn split_known_quote<'a>(core: &'a str, quotes: &[&'static str]) -> Option<(&'a str, &'static str)> {
+fn split_known_quote<'a>(
+    core: &'a str,
+    quotes: &[&'static str],
+) -> Option<(&'a str, &'static str)> {
     for &quote in quotes {
         if let Some(base) = core.strip_suffix(quote)
             && !base.is_empty()
@@ -885,18 +889,15 @@ pub async fn fetch_definitions(
             }
         }
     }
-    let hl_resolved: BTreeMap<String, crate::hyperliquid::MarketDefinition> =
-        if hl_coins.is_empty() {
-            BTreeMap::new()
-        } else {
-            let defs = crate::hyperliquid::fetch_definitions(
-                http,
-                &urls.hyperliquid_info_url,
-                &hl_coins,
-            )
-            .await?;
-            defs.into_iter().map(|d| (d.coin.clone(), d)).collect()
-        };
+    let hl_resolved: BTreeMap<String, crate::hyperliquid::MarketDefinition> = if hl_coins.is_empty()
+    {
+        BTreeMap::new()
+    } else {
+        let defs =
+            crate::hyperliquid::fetch_definitions(http, &urls.hyperliquid_info_url, &hl_coins)
+                .await?;
+        defs.into_iter().map(|d| (d.coin.clone(), d)).collect()
+    };
 
     // Lighter numeric market_id resolution.
     let mut lighter_ids = Vec::new();
@@ -914,15 +915,15 @@ pub async fn fetch_definitions(
             lighter_ids.push(id);
         }
     }
-    let lighter_resolved: BTreeMap<i64, crate::lighter::MarketDefinition> =
-        if lighter_ids.is_empty() {
-            BTreeMap::new()
-        } else {
-            let defs =
-                crate::lighter::fetch_definitions(http, &urls.lighter_rest_url, &lighter_ids)
-                    .await?;
-            defs.into_iter().map(|d| (d.market_index, d)).collect()
-        };
+    let lighter_resolved: BTreeMap<i64, crate::lighter::MarketDefinition> = if lighter_ids
+        .is_empty()
+    {
+        BTreeMap::new()
+    } else {
+        let defs =
+            crate::lighter::fetch_definitions(http, &urls.lighter_rest_url, &lighter_ids).await?;
+        defs.into_iter().map(|d| (d.market_index, d)).collect()
+    };
 
     let empty_pm_meta = ExchangeMetadata {
         id: "polymarket".to_owned(),
@@ -940,7 +941,12 @@ pub async fn fetch_definitions(
                 TardisExchange::Polymarket,
                 token_id,
                 &empty_pm_meta,
-                Some((instrument.as_str(), MarketKind::Prediction, None, Some("USDC"))),
+                Some((
+                    instrument.as_str(),
+                    MarketKind::Prediction,
+                    None,
+                    Some("USDC"),
+                )),
             )?;
             let ds = DatasetSymbol {
                 id: token_id.to_owned(),
@@ -1005,12 +1011,13 @@ pub async fn fetch_definitions(
                 )?
             }
             TardisExchange::Lighter => {
-                let id: i64 = ds.id.parse().map_err(|_| {
-                    format!("Tardis lighter symbol {:?} is not numeric", ds.id)
-                })?;
-                let lighter_def = lighter_resolved.get(&id).ok_or_else(|| {
-                    format!("Lighter orderBooks lists no market_id {id}")
-                })?;
+                let id: i64 = ds
+                    .id
+                    .parse()
+                    .map_err(|_| format!("Tardis lighter symbol {:?} is not numeric", ds.id))?;
+                let lighter_def = lighter_resolved
+                    .get(&id)
+                    .ok_or_else(|| format!("Lighter orderBooks lists no market_id {id}"))?;
                 let kind = match lighter_def.kind {
                     crate::lighter::MarketKind::Spot => MarketKind::Spot,
                     crate::lighter::MarketKind::Perp => MarketKind::Perp,
@@ -1162,7 +1169,10 @@ mod tests {
                 .instrument,
             "BYBIT.BTCUSDT"
         );
-        let bybit_p = meta("bybit", &[("BTCUSDT", "perpetual"), ("BTCUSD", "perpetual")]);
+        let bybit_p = meta(
+            "bybit",
+            &[("BTCUSDT", "perpetual"), ("BTCUSD", "perpetual")],
+        );
         assert_eq!(
             resolve_market(TardisExchange::Bybit, "BTCUSDT", &bybit_p, None)
                 .unwrap()
@@ -1216,9 +1226,7 @@ mod tests {
                 .instrument,
             "GATE.BTCUSDTP"
         );
-        assert!(
-            resolve_market(TardisExchange::GateIoFutures, "BTC_USD", &gate_f, None).is_err()
-        );
+        assert!(resolve_market(TardisExchange::GateIoFutures, "BTC_USD", &gate_f, None).is_err());
 
         // Hyperliquid
         let hl = meta(
@@ -1246,7 +1254,12 @@ mod tests {
                 TardisExchange::Hyperliquid,
                 "@107",
                 &hl,
-                Some(("HYPERLIQUID.HYPEUSDC", MarketKind::Spot, Some("HYPE"), Some("USDC")))
+                Some((
+                    "HYPERLIQUID.HYPEUSDC",
+                    MarketKind::Spot,
+                    Some("HYPE"),
+                    Some("USDC")
+                ))
             )
             .unwrap()
             .instrument,
@@ -1325,9 +1338,7 @@ mod tests {
                 .instrument,
             "KUCOIN.ETHUSDCP"
         );
-        assert!(
-            resolve_market(TardisExchange::KucoinFutures, "ETHUSDM", &kucoin_f, None).is_err()
-        );
+        assert!(resolve_market(TardisExchange::KucoinFutures, "ETHUSDM", &kucoin_f, None).is_err());
 
         // Lighter
         let lighter = meta("lighter", &[("0", "perpetual")]);
@@ -1336,7 +1347,12 @@ mod tests {
                 TardisExchange::Lighter,
                 "0",
                 &lighter,
-                Some(("LIGHTER.ETHUSDCP", MarketKind::Perp, Some("ETH"), Some("USDC")))
+                Some((
+                    "LIGHTER.ETHUSDCP",
+                    MarketKind::Perp,
+                    Some("ETH"),
+                    Some("USDC")
+                ))
             )
             .unwrap()
             .instrument,
@@ -1353,7 +1369,10 @@ mod tests {
         );
         let okx_p = meta(
             "okex-swap",
-            &[("BTC-USDT-SWAP", "perpetual"), ("BTC-USD-SWAP", "perpetual")],
+            &[
+                ("BTC-USDT-SWAP", "perpetual"),
+                ("BTC-USD-SWAP", "perpetual"),
+            ],
         );
         assert_eq!(
             resolve_market(TardisExchange::OkexSwap, "BTC-USDT-SWAP", &okx_p, None)
@@ -1370,7 +1389,12 @@ mod tests {
                 TardisExchange::Polymarket,
                 "123456",
                 &pm,
-                Some(("POLYMARKET.FOO_YES_12345678", MarketKind::Prediction, None, Some("USDC")))
+                Some((
+                    "POLYMARKET.FOO_YES_12345678",
+                    MarketKind::Prediction,
+                    None,
+                    Some("USDC")
+                ))
             )
             .unwrap()
             .instrument,

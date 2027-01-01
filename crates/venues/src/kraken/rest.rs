@@ -327,9 +327,7 @@ impl Rest {
             if let Some(ref next) = cursor {
                 body.insert("cursor".to_owned(), json!(next));
             }
-            let result = self
-                .post_private("/0/private/TradesHistory", body)
-                .await?;
+            let result = self.post_private("/0/private/TradesHistory", body).await?;
             if let Some(trades) = result["trades"].as_object() {
                 for (exec_id, entry) in trades {
                     let order_id = entry["ordertxid"]

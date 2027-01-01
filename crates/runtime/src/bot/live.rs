@@ -77,7 +77,9 @@ pub(super) trait LiveVenue: ExecutionVenue + Sized {
     fn begin_shutdown(&mut self) {}
     /// Added to the shutdown line when shutdown left something undone, such
     /// as a venue that failed while its cancels went out.
-    fn shutdown_summary(&self) -> Option<String> { None }
+    fn shutdown_summary(&self) -> Option<String> {
+        None
+    }
     /// The venue's last step of a graceful shutdown, after the strategy's own
     /// cancels: cancel whatever the account still rests that the strategy
     /// does not know of. `unresolved` lists instruments that still have open
@@ -341,10 +343,7 @@ fn live_loop<V: LiveVenue>(
 
         let preview = monte_market_data::live_consume::recorder_image_preview(&message.payload);
         let deferred = preview.as_ref().map(|_| message.payload.as_slice());
-        match preview.map_or_else(
-            || parser.parse(&message.payload),
-            |e| Ok(Some(e)),
-        ) {
+        match preview.map_or_else(|| parser.parse(&message.payload), |e| Ok(Some(e))) {
             Ok(Some(envelope)) => {
                 let instrument = envelope.meta.instrument.clone();
                 let recovery = match runtime.backlog_delivery_gate(&envelope, packet_receive_ts) {
@@ -1025,11 +1024,8 @@ impl<V: LiveVenue> LiveRuntime<V> {
             );
             self.record_market_cycles(&cycles);
         }
-        self.feed_silence.heard_envelope(
-            &self.runner.engine.market_data,
-            &envelope,
-            now,
-        );
+        self.feed_silence
+            .heard_envelope(&self.runner.engine.market_data, &envelope, now);
         let Some(packet) = envelope.packet else {
             return Ok(cycles);
         };
@@ -1250,7 +1246,10 @@ impl<V: LiveVenue> LiveRuntime<V> {
     /// for, then the cycle a released feed hold is owed, then a PnL-mark
     /// resume or trading hours boundary.
     #[cfg(test)]
-    pub(super) fn on_timed_event(&mut self, now: u64) -> Result<Vec<StrategyEngineCycle>, CliError> {
+    pub(super) fn on_timed_event(
+        &mut self,
+        now: u64,
+    ) -> Result<Vec<StrategyEngineCycle>, CliError> {
         self.on_timed_event_with_silence_check(now, true)
     }
 
@@ -1274,8 +1273,7 @@ impl<V: LiveVenue> LiveRuntime<V> {
                 return Ok(cycles);
             }
         }
-        let trigger = if check_silence
-            && std::mem::take(&mut self.feed_sequences.release_cycle_due)
+        let trigger = if check_silence && std::mem::take(&mut self.feed_sequences.release_cycle_due)
         {
             ActionTriggerType::FeedHoldReleased
         } else if live_event_due(self.runner.engine.next_deadline_ns(), now) {
@@ -1322,7 +1320,11 @@ impl<V: LiveVenue> LiveRuntime<V> {
         // Their reconciliation details are only available in this poll.
         let poll = self.runner.poll_venue_all();
         for payment in &poll.funding {
-            let action = if payment.quote < 0.0 { "paid" } else { "received" };
+            let action = if payment.quote < 0.0 {
+                "paid"
+            } else {
+                "received"
+            };
             self.strategy_log.info(
                 payment.timestamp,
                 format!(
@@ -1379,15 +1381,11 @@ impl<V: LiveVenue> LiveRuntime<V> {
 
     pub(super) fn apply_initial_mode(&mut self, mode: Option<StrategyMode>) {
         if let Some(mode) = mode {
-            self.runner
-                .engine
-                .strategy
-                .state
-                .set_mode(
-                    mode,
-                    monte_strategy::ModeChangeCause::Startup,
-                    "initial mode at startup",
-                );
+            self.runner.engine.strategy.state.set_mode(
+                mode,
+                monte_strategy::ModeChangeCause::Startup,
+                "initial mode at startup",
+            );
         }
     }
 
@@ -1509,9 +1507,9 @@ impl<V: LiveVenue> LiveRuntime<V> {
         let orders = &self.runner.engine.order_manager;
         self.cancel_reject_policy
             .check_filled_unconfirmed(instant_now(), |internal_order_id| {
-                orders.live_order(internal_order_id).is_some_and(|order| {
-                    order.status == monte_execution::OrderStatus::PendingFill
-                })
+                orders
+                    .live_order(internal_order_id)
+                    .is_some_and(|order| order.status == monte_execution::OrderStatus::PendingFill)
             });
         self.cancel_reject_policy.take_shutdown_reason()
     }

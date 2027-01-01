@@ -712,7 +712,12 @@ mod tests {
         assert_eq!(record.time_in_force, Some(TimeInForce::Gtc));
         assert_eq!(record.post_only, Some(false));
         let mut legacy = serde_json::to_value(&record).unwrap();
-        for field in ["venue_order_id", "while_canceling", "time_in_force", "post_only"] {
+        for field in [
+            "venue_order_id",
+            "while_canceling",
+            "time_in_force",
+            "post_only",
+        ] {
             legacy.as_object_mut().unwrap().remove(field).unwrap();
         }
         let legacy: FillRecord = serde_json::from_value(legacy).unwrap();

@@ -159,8 +159,7 @@ impl MarketDataEngine {
             let (level_updates_seed, level_updates_to_seed) = self.seeding_for(&instrument);
             let policy = self.resolved_policy_for(&instrument);
             let max_book_depth_bps = self.max_book_depth_bps_for(&instrument);
-            self.feeds
-                .set_trade_policy_at(index, policy);
+            self.feeds.set_trade_policy_at(index, policy);
             let feed = self.feeds.at_mut(index);
             feed.set_seeding(level_updates_seed, level_updates_to_seed);
             feed.set_max_book_depth_bps(max_book_depth_bps);
@@ -404,7 +403,10 @@ mod tests {
         }
 
         // Uncapped keeps all 30 levels; capped trims to MIN_RETAINED_LEVELS (20).
-        assert_eq!(engine.feeds[&binance_uncapped].buy_book().levels().len(), 30);
+        assert_eq!(
+            engine.feeds[&binance_uncapped].buy_book().levels().len(),
+            30
+        );
         assert_eq!(engine.feeds[&binance_default].buy_book().levels().len(), 20);
         assert_eq!(engine.feeds[&hl_capped].buy_book().levels().len(), 20);
         assert_eq!(engine.feeds[&hl_default].buy_book().levels().len(), 30);

@@ -178,10 +178,7 @@ pub(super) enum FlatUpdate {
         asks: Vec<FlatLevel>,
     },
     /// `{"key", "type": "Scalar"}` with optional `"value"` (finite number or `null`).
-    Scalar {
-        key: String,
-        value: Option<f64>,
-    },
+    Scalar { key: String, value: Option<f64> },
     /// `{"message", "type": "Status"}`. Gives no `MarketDataUpdate` itself,
     /// but ends any pending run of `BookDelta`s.
     Status,

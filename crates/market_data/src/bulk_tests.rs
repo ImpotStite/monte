@@ -6,8 +6,8 @@ use crate::sequenced_obu::CategoryApp;
 use crate::test_env::{
     Hangup, Pace, assert_gave_up, assert_live_replay_equivalence, batched_socket,
     captured_envelopes, capturing_nats, frames, parity_signals, reconnect_books,
-    reconnecting_socket, replay_recent, run_until_done, segment_definition, segment_files, serve_json,
-    whole_books, with_recorder_env, write_recorded_instruments,
+    reconnecting_socket, replay_recent, run_until_done, segment_definition, segment_files,
+    serve_json, whole_books, with_recorder_env, write_recorded_instruments,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
@@ -134,7 +134,10 @@ fn trade_without_reason_code_is_rejected() {
         Err(err) => err,
     };
     let rendered = format!("{err:#}");
-    assert!(rendered.contains("missing field `reason_code`"), "{rendered}");
+    assert!(
+        rendered.contains("missing field `reason_code`"),
+        "{rendered}"
+    );
 }
 
 #[test]

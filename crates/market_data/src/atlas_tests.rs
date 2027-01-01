@@ -299,73 +299,84 @@ fn handle_text_routes_fallback_frames_and_rejects_malformed_or_mismatched_stream
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let now_ms = chrono::Utc::now().timestamp_millis();
     let now_ns = now_ms * 1_000_000;
-    with_recorder_env(&runtime, "atlas_handle_text_fallback", &[4294967297], &[], |root| {
-        let config = runtime.block_on(Config::from_env()).unwrap();
-        let schema: &'static Schema = Box::leak(Box::new(
-            Schema::parse_str(include_str!("../schemas/atlas_market_event.avsc")).unwrap(),
-        ));
-        let mut app = App::from_config(config, schema).unwrap();
-        app.pending.insert(1, (4294967297, Stream::OrderBook));
-        app.pending.insert(2, (4294967297, Stream::Trades));
+    with_recorder_env(
+        &runtime,
+        "atlas_handle_text_fallback",
+        &[4294967297],
+        &[],
+        |root| {
+            let config = runtime.block_on(Config::from_env()).unwrap();
+            let schema: &'static Schema = Box::leak(Box::new(
+                Schema::parse_str(include_str!("../schemas/atlas_market_event.avsc")).unwrap(),
+            ));
+            let mut app = App::from_config(config, schema).unwrap();
+            app.pending.insert(1, (4294967297, Stream::OrderBook));
+            app.pending.insert(2, (4294967297, Stream::Trades));
 
-        assert!(
-            app.handle_text(
-                r#"{"jsonrpc":"2.0","id":1,"result":{"subscriptionId":"b1"}}"#,
-                now_ns,
-            )
-            .unwrap()
-            .is_none()
-        );
-        assert!(
-            app.handle_text(
-                r#"{"jsonrpc":"2.0","id":2,"result":{"subscriptionId":"t1"}}"#,
-                now_ns,
-            )
-            .unwrap()
-            .is_none()
-        );
+            assert!(
+                app.handle_text(
+                    r#"{"jsonrpc":"2.0","id":1,"result":{"subscriptionId":"b1"}}"#,
+                    now_ns,
+                )
+                .unwrap()
+                .is_none()
+            );
+            assert!(
+                app.handle_text(
+                    r#"{"jsonrpc":"2.0","id":2,"result":{"subscriptionId":"t1"}}"#,
+                    now_ns,
+                )
+                .unwrap()
+                .is_none()
+            );
 
-        // Reordered keys force the WsRoute fallback for stream.order_book.
-        let reordered_snapshot = format!(
-            r#"{{"params":{{"subscriptionId":"b1","seq":1,"snapshot":true,"data":{{"updateId":100,"timestamp":"{now_ms}","bids":[["70200","0.3"]],"asks":[["70300","1.2"]]}}}},"method":"stream.order_book","jsonrpc":"2.0"}}"#
-        );
-        assert!(app.handle_text(&reordered_snapshot, now_ns).unwrap().is_none());
+            // Reordered keys force the WsRoute fallback for stream.order_book.
+            let reordered_snapshot = format!(
+                r#"{{"params":{{"subscriptionId":"b1","seq":1,"snapshot":true,"data":{{"updateId":100,"timestamp":"{now_ms}","bids":[["70200","0.3"]],"asks":[["70300","1.2"]]}}}},"method":"stream.order_book","jsonrpc":"2.0"}}"#
+            );
+            assert!(
+                app.handle_text(&reordered_snapshot, now_ns)
+                    .unwrap()
+                    .is_none()
+            );
 
-        // Leading whitespace forces the WsRoute fallback for stream.order_book delta with null bids.
-        let spaced_delta = r#" { "jsonrpc":"2.0","method":"stream.order_book","params":{"subscriptionId":"b1","seq":"2","snapshot":null,"data":{"updateId":"105","prevUpdateId":100,"timestamp":null,"bids":null,"asks":[["70300","0"]]}}}"#;
-        assert!(app.handle_text(spaced_delta, now_ns).unwrap().is_none());
+            // Leading whitespace forces the WsRoute fallback for stream.order_book delta with null bids.
+            let spaced_delta = r#" { "jsonrpc":"2.0","method":"stream.order_book","params":{"subscriptionId":"b1","seq":"2","snapshot":null,"data":{"updateId":"105","prevUpdateId":100,"timestamp":null,"bids":null,"asks":[["70300","0"]]}}}"#;
+            assert!(app.handle_text(spaced_delta, now_ns).unwrap().is_none());
 
-        // Reordered keys force the WsRoute fallback for stream.trades with numeric tradeId and null liquidation.
-        let reordered_trade = format!(
-            r#"{{"params":{{"subscriptionId":"t1","seq":"1","snapshot":false,"data":[{{"price":"70280","size":"0.1","side":"sell","timestamp":{now_ms},"tradeId":98765,"liquidation":null}}]}},"method":"stream.trades","jsonrpc":"2.0"}}"#
-        );
-        assert!(app.handle_text(&reordered_trade, now_ns).unwrap().is_none());
+            // Reordered keys force the WsRoute fallback for stream.trades with numeric tradeId and null liquidation.
+            let reordered_trade = format!(
+                r#"{{"params":{{"subscriptionId":"t1","seq":"1","snapshot":false,"data":[{{"price":"70280","size":"0.1","side":"sell","timestamp":{now_ms},"tradeId":98765,"liquidation":null}}]}},"method":"stream.trades","jsonrpc":"2.0"}}"#
+            );
+            assert!(app.handle_text(&reordered_trade, now_ns).unwrap().is_none());
 
-        // Fast-path prefix with malformed params must fall through to WsRoute and return an error.
-        let bad_fast_path = r#"{"jsonrpc":"2.0","method":"stream.order_book","params":{"subscriptionId":"b1","seq":3,"snapshot":false,"data":{"updateId":106,"prevUpdateId":105,"timestamp":"not-a-ts","bids":[],"asks":[]}}}"#;
-        let err = app.handle_text(bad_fast_path, now_ns).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("bad ATLAS order_book params"),
-            "{err:#}"
-        );
+            // Fast-path prefix with malformed params must fall through to WsRoute and return an error.
+            let bad_fast_path = r#"{"jsonrpc":"2.0","method":"stream.order_book","params":{"subscriptionId":"b1","seq":3,"snapshot":false,"data":{"updateId":106,"prevUpdateId":105,"timestamp":"not-a-ts","bids":[],"asks":[]}}}"#;
+            let err = app.handle_text(bad_fast_path, now_ns).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("bad ATLAS order_book params"),
+                "{err:#}"
+            );
 
-        // Mismatched stream method for a subscription must error (not silently mis-dispatch in release).
-        let mismatched = format!(
-            r#"{{"jsonrpc":"2.0","method":"stream.order_book","params":{{"subscriptionId":"t1","seq":2,"snapshot":false,"data":{{"updateId":107,"prevUpdateId":105,"timestamp":{now_ms},"bids":[],"asks":[]}}}}}}"#
-        );
-        let err = app.handle_text(&mismatched, now_ns).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("ATLAS order_book frame arrived for trades subscription"),
-            "{err:#}"
-        );
+            // Mismatched stream method for a subscription must error (not silently mis-dispatch in release).
+            let mismatched = format!(
+                r#"{{"jsonrpc":"2.0","method":"stream.order_book","params":{{"subscriptionId":"t1","seq":2,"snapshot":false,"data":{{"updateId":107,"prevUpdateId":105,"timestamp":{now_ms},"bids":[],"asks":[]}}}}}}"#
+            );
+            let err = app.handle_text(&mismatched, now_ns).unwrap_err();
+            assert!(
+                format!("{err:#}")
+                    .contains("ATLAS order_book frame arrived for trades subscription"),
+                "{err:#}"
+            );
 
-        app.flush_live().unwrap();
-        app.close_writers().unwrap();
+            app.flush_live().unwrap();
+            app.close_writers().unwrap();
 
-        let files = segment_files(&root.join("market_data/atlas/perp/events/BTCUSDTP"));
-        assert_eq!(files.len(), 1, "{files:?}");
-        assert_eq!(segment_rows(&files[0]), 3, "snapshot, delta, and trade");
-    });
+            let files = segment_files(&root.join("market_data/atlas/perp/events/BTCUSDTP"));
+            assert_eq!(files.len(), 1, "{files:?}");
+            assert_eq!(segment_rows(&files[0]), 3, "snapshot, delta, and trade");
+        },
+    );
 }
 
 #[test]
@@ -387,106 +398,142 @@ fn parse_trade_core_seq_extracts_core_sequence() {
 fn bbo_arbitrates_over_order_book_and_reconciles_on_50ms_flush() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    with_recorder_env(&runtime, "atlas_bbo_arbitration", &[4294967297], &[], |root| {
-        let config = runtime.block_on(Config::from_env()).unwrap();
-        let schema = Box::leak(Box::new(
-            Schema::parse_str(include_str!("../schemas/atlas_market_event.avsc")).unwrap(),
-        ));
-        let mut app = App::from_config(config, schema).unwrap();
-        app.subscriptions.insert(
-            "b1".to_owned(),
-            Subscription {
-                market_id: 4294967297,
-                stream: Stream::OrderBook,
-                seq: None,
-            },
-        );
-        app.subscriptions.insert(
-            "q1".to_owned(),
-            Subscription {
-                market_id: 4294967297,
-                stream: Stream::Bbo,
-                seq: None,
-            },
-        );
-        let t0_ns = now_ms * 1_000_000;
+    with_recorder_env(
+        &runtime,
+        "atlas_bbo_arbitration",
+        &[4294967297],
+        &[],
+        |root| {
+            let config = runtime.block_on(Config::from_env()).unwrap();
+            let schema = Box::leak(Box::new(
+                Schema::parse_str(include_str!("../schemas/atlas_market_event.avsc")).unwrap(),
+            ));
+            let mut app = App::from_config(config, schema).unwrap();
+            app.subscriptions.insert(
+                "b1".to_owned(),
+                Subscription {
+                    market_id: 4294967297,
+                    stream: Stream::OrderBook,
+                    seq: None,
+                },
+            );
+            app.subscriptions.insert(
+                "q1".to_owned(),
+                Subscription {
+                    market_id: 4294967297,
+                    stream: Stream::Bbo,
+                    seq: None,
+                },
+            );
+            let t0_ns = now_ms * 1_000_000;
 
-        // 1. Initial 50 ms order_book snapshot at now_ms.
-        let snap = format!(
-            r#"{{"jsonrpc":"2.0","method":"stream.order_book","params":{{"subscriptionId":"b1","seq":1,"snapshot":true,"data":{{"updateId":"100","timestamp":{now_ms},"bids":[["70200","1.0"],["70190","2.0"]],"asks":[["70210","0.5"],["70220","3.0"]]}}}}}}"#
-        );
-        assert!(app.handle_text(&snap, t0_ns).unwrap().is_none());
+            // 1. Initial 50 ms order_book snapshot at now_ms.
+            let snap = format!(
+                r#"{{"jsonrpc":"2.0","method":"stream.order_book","params":{{"subscriptionId":"b1","seq":1,"snapshot":true,"data":{{"updateId":"100","timestamp":{now_ms},"bids":[["70200","1.0"],["70190","2.0"]],"asks":[["70210","0.5"],["70220","3.0"]]}}}}}}"#
+            );
+            assert!(app.handle_text(&snap, t0_ns).unwrap().is_none());
 
-        // 2. Two real-time bbo updates within the SAME millisecond (now_ms + 12):
-        //    first reduces best ask size; second sweeps 70210 away and lifts ask to 70220.
-        let bbo1 = format!(
-            r#"{{"jsonrpc":"2.0","method":"stream.bbo","params":{{"subscriptionId":"q1","seq":1,"snapshot":false,"data":{{"b":"70200","B":"1.0","a":"70210","A":"0.2","T":{}}}}}}}"#,
-            now_ms + 12
-        );
-        let bbo2 = format!(
-            r#"{{"jsonrpc":"2.0","method":"stream.bbo","params":{{"subscriptionId":"q1","seq":2,"snapshot":false,"data":{{"b":"70200","B":"1.0","a":"70220","A":"2.5","T":{}}}}}}}"#,
-            now_ms + 12
-        );
-        assert!(app.handle_text(&bbo1, t0_ns + 12_000_000).unwrap().is_none());
-        assert!(app.handle_text(&bbo2, t0_ns + 12_500_000).unwrap().is_none());
+            // 2. Two real-time bbo updates within the SAME millisecond (now_ms + 12):
+            //    first reduces best ask size; second sweeps 70210 away and lifts ask to 70220.
+            let bbo1 = format!(
+                r#"{{"jsonrpc":"2.0","method":"stream.bbo","params":{{"subscriptionId":"q1","seq":1,"snapshot":false,"data":{{"b":"70200","B":"1.0","a":"70210","A":"0.2","T":{}}}}}}}"#,
+                now_ms + 12
+            );
+            let bbo2 = format!(
+                r#"{{"jsonrpc":"2.0","method":"stream.bbo","params":{{"subscriptionId":"q1","seq":2,"snapshot":false,"data":{{"b":"70200","B":"1.0","a":"70220","A":"2.5","T":{}}}}}}}"#,
+                now_ms + 12
+            );
+            assert!(
+                app.handle_text(&bbo1, t0_ns + 12_000_000)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                app.handle_text(&bbo2, t0_ns + 12_500_000)
+                    .unwrap()
+                    .is_none()
+            );
 
-        // 3. Next 50 ms order_book flush at now_ms + 50 confirms the sweep and adds deeper bid.
-        let delta = format!(
-            r#"{{"jsonrpc":"2.0","method":"stream.order_book","params":{{"subscriptionId":"b1","seq":2,"snapshot":false,"data":{{"updateId":"140","prevUpdateId":"100","timestamp":{},"bids":[["70180","4.0"]],"asks":[["70210","0"],["70220","2.5"]]}}}}}}"#,
-            now_ms + 50
-        );
-        assert!(app.handle_text(&delta, t0_ns + 50_000_000).unwrap().is_none());
+            // 3. Next 50 ms order_book flush at now_ms + 50 confirms the sweep and adds deeper bid.
+            let delta = format!(
+                r#"{{"jsonrpc":"2.0","method":"stream.order_book","params":{{"subscriptionId":"b1","seq":2,"snapshot":false,"data":{{"updateId":"140","prevUpdateId":"100","timestamp":{},"bids":[["70180","4.0"]],"asks":[["70210","0"],["70220","2.5"]]}}}}}}"#,
+                now_ms + 50
+            );
+            assert!(
+                app.handle_text(&delta, t0_ns + 50_000_000)
+                    .unwrap()
+                    .is_none()
+            );
 
-        // 4. Lost bbo frame (seq jumps 2 -> 4): drops bbo and falls back to order_book without unseeding.
-        let bbo_gap = format!(
-            r#"{{"jsonrpc":"2.0","method":"stream.bbo","params":{{"subscriptionId":"q1","seq":4,"snapshot":false,"data":{{"b":"70200","B":"1.0","a":"70220","A":"2.5","T":{}}}}}}}"#,
-            now_ms + 60
-        );
-        let lost = app.handle_text(&bbo_gap, t0_ns + 60_000_000).unwrap();
-        assert_eq!(lost, Some(("q1".to_owned(), 4294967297, Stream::Bbo)));
+            // 4. Lost bbo frame (seq jumps 2 -> 4): drops bbo and falls back to order_book without unseeding.
+            let bbo_gap = format!(
+                r#"{{"jsonrpc":"2.0","method":"stream.bbo","params":{{"subscriptionId":"q1","seq":4,"snapshot":false,"data":{{"b":"70200","B":"1.0","a":"70220","A":"2.5","T":{}}}}}}}"#,
+                now_ms + 60
+            );
+            let lost = app.handle_text(&bbo_gap, t0_ns + 60_000_000).unwrap();
+            assert_eq!(lost, Some(("q1".to_owned(), 4294967297, Stream::Bbo)));
 
-        app.flush_live().unwrap();
-        app.close_writers().unwrap();
+            app.flush_live().unwrap();
+            app.close_writers().unwrap();
 
-        // Replay through MarketDataEngine and check the book at each step.
-        let packets = replay_recent(&root.join("market_data"), "ATLAS.BTCUSDTP").unwrap();
-        let instrument = monte_core::InstrumentId::from("ATLAS.BTCUSDTP");
-        let mut engine = monte_engine::MarketDataEngine::from_signal_configs(
-            &[],
-            vec![instrument.clone()],
-            &monte_signals::SignalRegistry::new(),
-        )
-        .unwrap();
+            // Replay through MarketDataEngine and check the book at each step.
+            let packets = replay_recent(&root.join("market_data"), "ATLAS.BTCUSDTP").unwrap();
+            let instrument = monte_core::InstrumentId::from("ATLAS.BTCUSDTP");
+            let mut engine = monte_engine::MarketDataEngine::from_signal_configs(
+                &[],
+                vec![instrument.clone()],
+                &monte_signals::SignalRegistry::new(),
+            )
+            .unwrap();
 
-        // Packet 0: snapshot -> ask 70210 @ 0.5
-        for u in packets[0].updates().iter().cloned() {
-            engine.on_update(u);
-        }
-        assert_eq!(engine.feeds[&instrument].sell_book().quantity_at(70210.0), 0.5);
-
-        // Packet 1: bbo1 (same ms) -> ask 70210 reduced to 0.2
-        for u in packets[1].updates().iter().cloned() {
-            engine.on_update(u);
-        }
-        assert_eq!(engine.feeds[&instrument].sell_book().quantity_at(70210.0), 0.2);
-
-        // Packet 2: bbo2 (same ms!) -> ask 70210 cleared, best ask now 70220 @ 2.5
-        for u in packets[2].updates().iter().cloned() {
-            engine.on_update(u);
-        }
-        assert_eq!(engine.feeds[&instrument].sell_book().quantity_at(70210.0), 0.0);
-        assert_eq!(engine.feeds[&instrument].sell_book().quantity_at(70220.0), 2.5);
-
-        // Remaining packets: 50 ms flush adds 70180 @ 4.0 and book stays valid after bbo gap.
-        for packet in &packets[3..] {
-            for u in packet.updates().iter().cloned() {
+            // Packet 0: snapshot -> ask 70210 @ 0.5
+            for u in packets[0].updates().iter().cloned() {
                 engine.on_update(u);
             }
-        }
-        assert!(engine.feeds[&instrument].is_valid());
-        assert_eq!(engine.feeds[&instrument].buy_book().quantity_at(70180.0), 4.0);
-        assert_eq!(engine.feeds[&instrument].sell_book().quantity_at(70220.0), 2.5);
-    });
+            assert_eq!(
+                engine.feeds[&instrument].sell_book().quantity_at(70210.0),
+                0.5
+            );
+
+            // Packet 1: bbo1 (same ms) -> ask 70210 reduced to 0.2
+            for u in packets[1].updates().iter().cloned() {
+                engine.on_update(u);
+            }
+            assert_eq!(
+                engine.feeds[&instrument].sell_book().quantity_at(70210.0),
+                0.2
+            );
+
+            // Packet 2: bbo2 (same ms!) -> ask 70210 cleared, best ask now 70220 @ 2.5
+            for u in packets[2].updates().iter().cloned() {
+                engine.on_update(u);
+            }
+            assert_eq!(
+                engine.feeds[&instrument].sell_book().quantity_at(70210.0),
+                0.0
+            );
+            assert_eq!(
+                engine.feeds[&instrument].sell_book().quantity_at(70220.0),
+                2.5
+            );
+
+            // Remaining packets: 50 ms flush adds 70180 @ 4.0 and book stays valid after bbo gap.
+            for packet in &packets[3..] {
+                for u in packet.updates().iter().cloned() {
+                    engine.on_update(u);
+                }
+            }
+            assert!(engine.feeds[&instrument].is_valid());
+            assert_eq!(
+                engine.feeds[&instrument].buy_book().quantity_at(70180.0),
+                4.0
+            );
+            assert_eq!(
+                engine.feeds[&instrument].sell_book().quantity_at(70220.0),
+                2.5
+            );
+        },
+    );
 }
 
 /// Sequence-gated trade cleaning on ATLAS:
@@ -499,128 +546,142 @@ fn bbo_arbitrates_over_order_book_and_reconciles_on_50ms_flush() {
 fn sequence_gated_trade_cleaning_cleans_leading_and_skips_book_first_and_bbo_first() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    with_recorder_env(&runtime, "atlas_seq_gated_trades", &[4294967297], &[], |root| {
-        let config = runtime.block_on(Config::from_env()).unwrap();
-        let schema = Box::leak(Box::new(
-            Schema::parse_str(include_str!("../schemas/atlas_market_event.avsc")).unwrap(),
-        ));
-        let mut app = App::from_config(config, schema).unwrap();
-        app.subscriptions.insert(
-            "b1".to_owned(),
-            Subscription {
-                market_id: 4294967297,
-                stream: Stream::OrderBook,
-                seq: None,
-            },
-        );
-        app.subscriptions.insert(
-            "t1".to_owned(),
-            Subscription {
-                market_id: 4294967297,
-                stream: Stream::Trades,
-                seq: None,
-            },
-        );
-        app.subscriptions.insert(
-            "q1".to_owned(),
-            Subscription {
-                market_id: 4294967297,
-                stream: Stream::Bbo,
-                seq: None,
-            },
-        );
-        let t0_ns = now_ms * 1_000_000;
+    with_recorder_env(
+        &runtime,
+        "atlas_seq_gated_trades",
+        &[4294967297],
+        &[],
+        |root| {
+            let config = runtime.block_on(Config::from_env()).unwrap();
+            let schema = Box::leak(Box::new(
+                Schema::parse_str(include_str!("../schemas/atlas_market_event.avsc")).unwrap(),
+            ));
+            let mut app = App::from_config(config, schema).unwrap();
+            app.subscriptions.insert(
+                "b1".to_owned(),
+                Subscription {
+                    market_id: 4294967297,
+                    stream: Stream::OrderBook,
+                    seq: None,
+                },
+            );
+            app.subscriptions.insert(
+                "t1".to_owned(),
+                Subscription {
+                    market_id: 4294967297,
+                    stream: Stream::Trades,
+                    seq: None,
+                },
+            );
+            app.subscriptions.insert(
+                "q1".to_owned(),
+                Subscription {
+                    market_id: 4294967297,
+                    stream: Stream::Bbo,
+                    seq: None,
+                },
+            );
+            let t0_ns = now_ms * 1_000_000;
 
-        // 1. Book snapshot at uid=100, ts=now_ms: ask 70300 @ 1.0, bid 70200 @ 2.0.
-        let snap = format!(
-            r#"{{"jsonrpc":"2.0","method":"stream.order_book","params":{{"subscriptionId":"b1","seq":1,"snapshot":true,"data":{{"updateId":"100","timestamp":{now_ms},"bids":[["70200","2.0"]],"asks":[["70300","1.0"]]}}}}}}"#
-        );
-        app.handle_text(&snap, t0_ns + 80_000_000).unwrap();
+            // 1. Book snapshot at uid=100, ts=now_ms: ask 70300 @ 1.0, bid 70200 @ 2.0.
+            let snap = format!(
+                r#"{{"jsonrpc":"2.0","method":"stream.order_book","params":{{"subscriptionId":"b1","seq":1,"snapshot":true,"data":{{"updateId":"100","timestamp":{now_ms},"bids":[["70200","2.0"]],"asks":[["70300","1.0"]]}}}}}}"#
+            );
+            app.handle_text(&snap, t0_ns + 80_000_000).unwrap();
 
-        // 2. Leading trade: core:105:0 at now_ms+20 (uid 105 > 100, ts > now_ms) -> should subtract 0.3 from ask 70300 -> 0.7.
-        let tr_lead = format!(
-            r#"{{"jsonrpc":"2.0","method":"stream.trades","params":{{"subscriptionId":"t1","seq":1,"snapshot":false,"data":[{{"price":"70300","size":"0.3","side":"buy","timestamp":{},"tradeId":"core:105:0"}}]}}}}"#,
-            now_ms + 20
-        );
-        app.handle_text(&tr_lead, t0_ns + 105_000_000).unwrap();
+            // 2. Leading trade: core:105:0 at now_ms+20 (uid 105 > 100, ts > now_ms) -> should subtract 0.3 from ask 70300 -> 0.7.
+            let tr_lead = format!(
+                r#"{{"jsonrpc":"2.0","method":"stream.trades","params":{{"subscriptionId":"t1","seq":1,"snapshot":false,"data":[{{"price":"70300","size":"0.3","side":"buy","timestamp":{},"tradeId":"core:105:0"}}]}}}}"#,
+                now_ms + 20
+            );
+            app.handle_text(&tr_lead, t0_ns + 105_000_000).unwrap();
 
-        // 3. 50 ms book flush at uid=120, ts=now_ms+50 ALREADY reflects both trade 105 (-0.3) and trade 118 (-0.2) -> ask 70300 @ 0.5.
-        let flush = format!(
-            r#"{{"jsonrpc":"2.0","method":"stream.order_book","params":{{"subscriptionId":"b1","seq":2,"snapshot":false,"data":{{"updateId":"120","prevUpdateId":"100","timestamp":{},"bids":[],"asks":[["70300","0.5"]]}}}}}}"#,
-            now_ms + 50
-        );
-        app.handle_text(&flush, t0_ns + 130_000_000).unwrap();
+            // 3. 50 ms book flush at uid=120, ts=now_ms+50 ALREADY reflects both trade 105 (-0.3) and trade 118 (-0.2) -> ask 70300 @ 0.5.
+            let flush = format!(
+                r#"{{"jsonrpc":"2.0","method":"stream.order_book","params":{{"subscriptionId":"b1","seq":2,"snapshot":false,"data":{{"updateId":"120","prevUpdateId":"100","timestamp":{},"bids":[],"asks":[["70300","0.5"]]}}}}}}"#,
+                now_ms + 50
+            );
+            app.handle_text(&flush, t0_ns + 130_000_000).unwrap();
 
-        // 4. Book-first trade: core:118:0 at now_ms+47 arrives AFTER uid=120 -> must NOT double-subtract!
-        let tr_late = format!(
-            r#"{{"jsonrpc":"2.0","method":"stream.trades","params":{{"subscriptionId":"t1","seq":2,"snapshot":false,"data":[{{"price":"70300","size":"0.2","side":"buy","timestamp":{},"tradeId":"core:118:0"}}]}}}}"#,
-            now_ms + 47
-        );
-        app.handle_text(&tr_late, t0_ns + 134_000_000).unwrap();
+            // 4. Book-first trade: core:118:0 at now_ms+47 arrives AFTER uid=120 -> must NOT double-subtract!
+            let tr_late = format!(
+                r#"{{"jsonrpc":"2.0","method":"stream.trades","params":{{"subscriptionId":"t1","seq":2,"snapshot":false,"data":[{{"price":"70300","size":"0.2","side":"buy","timestamp":{},"tradeId":"core:118:0"}}]}}}}"#,
+                now_ms + 47
+            );
+            app.handle_text(&tr_late, t0_ns + 134_000_000).unwrap();
 
-        // 5. Real-time bbo at now_ms+70 ALREADY reflects a sell of 0.4 against bid 70200 (2.0 -> 1.6).
-        let bbo = format!(
-            r#"{{"jsonrpc":"2.0","method":"stream.bbo","params":{{"subscriptionId":"q1","seq":1,"snapshot":false,"data":{{"b":"70200","B":"1.6","a":"70300","A":"0.5","T":{}}}}}}}"#,
-            now_ms + 70
-        );
-        app.handle_text(&bbo, t0_ns + 151_000_000).unwrap();
+            // 5. Real-time bbo at now_ms+70 ALREADY reflects a sell of 0.4 against bid 70200 (2.0 -> 1.6).
+            let bbo = format!(
+                r#"{{"jsonrpc":"2.0","method":"stream.bbo","params":{{"subscriptionId":"q1","seq":1,"snapshot":false,"data":{{"b":"70200","B":"1.6","a":"70300","A":"0.5","T":{}}}}}}}"#,
+                now_ms + 70
+            );
+            app.handle_text(&bbo, t0_ns + 151_000_000).unwrap();
 
-        // 6. Trade core:130:0 at now_ms+70 arrives 5 ms after bbo (uid 130 > 120, but trade_ts <= bbo_ts) -> must NOT double-subtract!
-        let tr_after_bbo = format!(
-            r#"{{"jsonrpc":"2.0","method":"stream.trades","params":{{"subscriptionId":"t1","seq":3,"snapshot":false,"data":[{{"price":"70200","size":"0.4","side":"sell","timestamp":{},"tradeId":"core:130:0"}}]}}}}"#,
-            now_ms + 70
-        );
-        app.handle_text(&tr_after_bbo, t0_ns + 156_000_000).unwrap();
+            // 6. Trade core:130:0 at now_ms+70 arrives 5 ms after bbo (uid 130 > 120, but trade_ts <= bbo_ts) -> must NOT double-subtract!
+            let tr_after_bbo = format!(
+                r#"{{"jsonrpc":"2.0","method":"stream.trades","params":{{"subscriptionId":"t1","seq":3,"snapshot":false,"data":[{{"price":"70200","size":"0.4","side":"sell","timestamp":{},"tradeId":"core:130:0"}}]}}}}"#,
+                now_ms + 70
+            );
+            app.handle_text(&tr_after_bbo, t0_ns + 156_000_000).unwrap();
 
-        app.flush_live().unwrap();
-        app.close_writers().unwrap();
+            app.flush_live().unwrap();
+            app.close_writers().unwrap();
 
-        let packets = replay_recent(&root.join("market_data"), "ATLAS.BTCUSDTP").unwrap();
-        assert_eq!(packets.len(), 6, "{packets:?}");
-        let instrument = monte_core::InstrumentId::from("ATLAS.BTCUSDTP");
-        let mut engine = monte_engine::MarketDataEngine::from_signal_configs(
-            &[],
-            vec![instrument.clone()],
-            &monte_signals::SignalRegistry::new(),
-        )
-        .unwrap();
+            let packets = replay_recent(&root.join("market_data"), "ATLAS.BTCUSDTP").unwrap();
+            assert_eq!(packets.len(), 6, "{packets:?}");
+            let instrument = monte_core::InstrumentId::from("ATLAS.BTCUSDTP");
+            let mut engine = monte_engine::MarketDataEngine::from_signal_configs(
+                &[],
+                vec![instrument.clone()],
+                &monte_signals::SignalRegistry::new(),
+            )
+            .unwrap();
 
-        // After snapshot: ask 70300 = 1.0
-        for u in packets[0].updates().iter().cloned() {
-            engine.on_update(u);
-        }
-        assert!((engine.feeds[&instrument].sell_book().quantity_at(70300.0) - 1.0).abs() < 1e-9);
+            // After snapshot: ask 70300 = 1.0
+            for u in packets[0].updates().iter().cloned() {
+                engine.on_update(u);
+            }
+            assert!(
+                (engine.feeds[&instrument].sell_book().quantity_at(70300.0) - 1.0).abs() < 1e-9
+            );
 
-        // After leading trade (105 > 100): ask 70300 cleaned to 0.7
-        for u in packets[1].updates().iter().cloned() {
-            engine.on_update(u);
-        }
-        assert!((engine.feeds[&instrument].sell_book().quantity_at(70300.0) - 0.7).abs() < 1e-9);
+            // After leading trade (105 > 100): ask 70300 cleaned to 0.7
+            for u in packets[1].updates().iter().cloned() {
+                engine.on_update(u);
+            }
+            assert!(
+                (engine.feeds[&instrument].sell_book().quantity_at(70300.0) - 0.7).abs() < 1e-9
+            );
 
-        // After 50 ms flush (uid=120): ask 70300 = 0.5
-        for u in packets[2].updates().iter().cloned() {
-            engine.on_update(u);
-        }
-        assert!((engine.feeds[&instrument].sell_book().quantity_at(70300.0) - 0.5).abs() < 1e-9);
+            // After 50 ms flush (uid=120): ask 70300 = 0.5
+            for u in packets[2].updates().iter().cloned() {
+                engine.on_update(u);
+            }
+            assert!(
+                (engine.feeds[&instrument].sell_book().quantity_at(70300.0) - 0.5).abs() < 1e-9
+            );
 
-        // After book-first trade (118 <= 120): ask 70300 STILL 0.5 (not 0.3!)
-        for u in packets[3].updates().iter().cloned() {
-            engine.on_update(u);
-        }
-        assert!((engine.feeds[&instrument].sell_book().quantity_at(70300.0) - 0.5).abs() < 1e-9);
+            // After book-first trade (118 <= 120): ask 70300 STILL 0.5 (not 0.3!)
+            for u in packets[3].updates().iter().cloned() {
+                engine.on_update(u);
+            }
+            assert!(
+                (engine.feeds[&instrument].sell_book().quantity_at(70300.0) - 0.5).abs() < 1e-9
+            );
 
-        // After real-time bbo (T=now_ms+70): bid 70200 = 1.6
-        for u in packets[4].updates().iter().cloned() {
-            engine.on_update(u);
-        }
-        assert!((engine.feeds[&instrument].buy_book().quantity_at(70200.0) - 1.6).abs() < 1e-9);
+            // After real-time bbo (T=now_ms+70): bid 70200 = 1.6
+            for u in packets[4].updates().iter().cloned() {
+                engine.on_update(u);
+            }
+            assert!((engine.feeds[&instrument].buy_book().quantity_at(70200.0) - 1.6).abs() < 1e-9);
 
-        // After trade arriving behind bbo (ts=now_ms+70 <= bbo_ts): bid 70200 STILL 1.6 (not 1.2!)
-        for u in packets[5].updates().iter().cloned() {
-            engine.on_update(u);
-        }
-        assert!((engine.feeds[&instrument].buy_book().quantity_at(70200.0) - 1.6).abs() < 1e-9);
-    });
+            // After trade arriving behind bbo (ts=now_ms+70 <= bbo_ts): bid 70200 STILL 1.6 (not 1.2!)
+            for u in packets[5].updates().iter().cloned() {
+                engine.on_update(u);
+            }
+            assert!((engine.feeds[&instrument].buy_book().quantity_at(70200.0) - 1.6).abs() < 1e-9);
+        },
+    );
 }
 
 /// Edge cases:
@@ -684,14 +745,22 @@ fn bbo_edge_cases_gap_fallback_and_same_read_live_batcher_isolation() {
             r#"{{"params":{{"subscriptionId":"q1","seq":"1","snapshot":true,"data":{{"b":"70205","B":"1.5","a":"70215","A":"0.8","T":{}}}}},"method":"stream.bbo","jsonrpc":"2.0"}}"#,
             now_ms + 25
         );
-        assert!(app.handle_text(&bbo_first, t0_ns + 100_000_000).unwrap().is_none());
+        assert!(
+            app.handle_text(&bbo_first, t0_ns + 100_000_000)
+                .unwrap()
+                .is_none()
+        );
 
         // 2. Older order_book snapshot (T = now_ms, uid=100) arrives in the SAME socket read (same received_ns!).
         //    LiveBatcher must flush before adding so bbo and order_book get separate sequences/envelopes.
         let book_snap = format!(
             r#"{{"jsonrpc":"2.0","method":"stream.order_book","params":{{"subscriptionId":"b1","seq":1,"snapshot":true,"data":{{"updateId":"100","timestamp":{now_ms},"bids":[["70200","1.0"],["70190","2.0"]],"asks":[["70210","0.5"],["70220","3.0"]]}}}}}}"#
         );
-        assert!(app.handle_text(&book_snap, t0_ns + 100_000_000).unwrap().is_none());
+        assert!(
+            app.handle_text(&book_snap, t0_ns + 100_000_000)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             app.markets[&4294967297].live.sequences_taken(),
             2,
@@ -741,16 +810,28 @@ fn bbo_edge_cases_gap_fallback_and_same_read_live_batcher_isolation() {
             engine.on_update(u);
         }
         assert!(engine.feeds[&instrument].is_valid());
-        assert_eq!(engine.feeds[&instrument].buy_book().quantity_at(70205.0), 1.5);
-        assert_eq!(engine.feeds[&instrument].sell_book().quantity_at(70215.0), 0.8);
+        assert_eq!(
+            engine.feeds[&instrument].buy_book().quantity_at(70205.0),
+            1.5
+        );
+        assert_eq!(
+            engine.feeds[&instrument].sell_book().quantity_at(70215.0),
+            0.8
+        );
 
         // Packet 1 (order_book gap): deeper levels removed, bbo still valid.
         for u in packets[1].updates().iter().cloned() {
             engine.on_update(u);
         }
         assert!(engine.feeds[&instrument].is_valid());
-        assert_eq!(engine.feeds[&instrument].buy_book().quantity_at(70190.0), 0.0);
-        assert_eq!(engine.feeds[&instrument].buy_book().quantity_at(70205.0), 1.5);
+        assert_eq!(
+            engine.feeds[&instrument].buy_book().quantity_at(70190.0),
+            0.0
+        );
+        assert_eq!(
+            engine.feeds[&instrument].buy_book().quantity_at(70205.0),
+            1.5
+        );
 
         // Packet 2 (bbo gap): empty Snapshot unseeds the feed.
         for u in packets[2].updates().iter().cloned() {
@@ -759,5 +840,3 @@ fn bbo_edge_cases_gap_fallback_and_same_read_live_batcher_isolation() {
         assert!(!engine.feeds[&instrument].is_valid());
     });
 }
-
-

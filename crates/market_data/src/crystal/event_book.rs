@@ -2,8 +2,8 @@
 //! See CrystalMarket.sol at 0c0ecd74f87e479a6b9087e5a434aa59092c38b4.
 use super::CrystalMarket;
 use super::decode::{bytes as abi_bytes, topic};
-use monte_venues::evm::hex::hex_data;
 use anyhow::{Context, Result, ensure};
+use monte_venues::evm::hex::hex_data;
 use serde_json::Value;
 use std::collections::BTreeMap;
 

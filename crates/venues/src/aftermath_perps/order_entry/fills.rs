@@ -5,9 +5,9 @@ use super::adapter::AftermathPerpsOrderEntry;
 use super::events::{CanceledOrder, FilledMakerOrders, FilledTakerOrder, decode, ifixed_to_f64};
 use super::ids::{order_price, order_side};
 use crate::aftermath_perps::definition::raw_to_f64;
+use crate::sui::exec::Execution;
 use monte_core::{InternalOrderId, Timestamp};
 use monte_execution::{FillLiquidity, OrderEvent};
-use crate::sui::exec::Execution;
 
 pub(super) struct TakerFill {
     pub(super) fill_id: String,

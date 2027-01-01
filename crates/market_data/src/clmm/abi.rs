@@ -1,7 +1,7 @@
 //! Reading the words a pool's events and storage hold.
+use anyhow::{Result, bail, ensure};
 use monte_venues::evm::abi::Word;
 use monte_venues::univ4::{MAX_TICK, MIN_TICK};
-use anyhow::{Result, bail, ensure};
 use num_bigint::BigUint;
 use std::collections::BTreeMap;
 use std::future::Future;

@@ -63,7 +63,9 @@ impl RestClient {
             .await
             .map_err(|err| format!("Travix auth/nonce body: {err}"))?;
         if !nonce_status.is_success() {
-            return Err(format!("Travix auth/nonce HTTP {nonce_status}: {nonce_body}"));
+            return Err(format!(
+                "Travix auth/nonce HTTP {nonce_status}: {nonce_body}"
+            ));
         }
         let nonce_resp: NonceResponse = serde_json::from_str(&nonce_body)
             .map_err(|err| format!("Travix auth/nonce JSON: {err}"))?;
@@ -160,7 +162,12 @@ impl RestClient {
             .bearer_auth(token)
             .send()
             .await
-            .map_err(|err| format!("Travix DELETE /api/v1/order/{order_id}: {}", err.without_url()))?;
+            .map_err(|err| {
+                format!(
+                    "Travix DELETE /api/v1/order/{order_id}: {}",
+                    err.without_url()
+                )
+            })?;
         let status = resp.status();
         let body = resp
             .text()
@@ -217,7 +224,8 @@ impl RestClient {
             if let Some(pair) = pair_name {
                 path.push_str(&format!("&pair_name={pair}"));
             }
-            let parsed: OpenOrdersResponse = self.get_json(&path, "GET /api/v1/order", token).await?;
+            let parsed: OpenOrdersResponse =
+                self.get_json(&path, "GET /api/v1/order", token).await?;
             check_error("GET /api/v1/order", parsed.error.as_ref())?;
             let count = parsed.orders.len();
             all.extend(parsed.orders);
@@ -241,7 +249,9 @@ impl RestClient {
             orders: Vec<super::orders::WsOrderUpdate>,
         }
         let path = format!("/api/v1/order/history?pair_name={pair}&limit=100");
-        let history: History = self.get_json(&path, "GET /api/v1/order/history", token).await?;
+        let history: History = self
+            .get_json(&path, "GET /api/v1/order/history", token)
+            .await?;
         check_error("GET /api/v1/order/history", history.error.as_ref())?;
         Ok(history.orders)
     }
@@ -270,7 +280,11 @@ impl RestClient {
 
     pub(crate) async fn balances(&self, token: &str) -> Result<Vec<BalanceRecord>, String> {
         let text = self
-            .get_text("/api/v1/account/balance", "GET /api/v1/account/balance", token)
+            .get_text(
+                "/api/v1/account/balance",
+                "GET /api/v1/account/balance",
+                token,
+            )
             .await?;
         // Balance endpoint returns either an object `{ balances: [...] }` or a bare array.
         if let Ok(list) = serde_json::from_str::<Vec<BalanceRecord>>(&text) {
@@ -476,7 +490,12 @@ pub(crate) struct OpenOrderRecord {
     pub(crate) pair_name: String,
     #[serde(default, alias = "contractPairId", alias = "pairId", alias = "pair_id")]
     pub(crate) contract_pair_id: Option<i64>,
-    #[serde(default, alias = "filled_qty", alias = "filledQty", alias = "filledQuantity")]
+    #[serde(
+        default,
+        alias = "filled_qty",
+        alias = "filledQty",
+        alias = "filledQuantity"
+    )]
     pub(crate) filled_quantity: Option<String>,
 }
 
@@ -548,7 +567,9 @@ impl UserTradeRecord {
         let trade_id = self.trade_id_str();
         let order_id = self.order_id_str();
         if trade_id.is_empty() {
-            return Err(format!("Travix trade on order {order_id:?} has no usable trade ID"));
+            return Err(format!(
+                "Travix trade on order {order_id:?} has no usable trade ID"
+            ));
         }
         Ok(format!("{order_id}:{trade_id}"))
     }
@@ -722,15 +743,22 @@ pub(crate) fn read_wallet_balances(
     instrument: &str,
     private_key_hex: &str,
 ) -> Result<Vec<crate::wallet_balances::WalletBalance>, crate::evm::EvmError> {
-    let signer = TravixSigner::from_private_key_hex(private_key_hex).map_err(crate::evm::EvmError::new)?;
+    let signer =
+        TravixSigner::from_private_key_hex(private_key_hex).map_err(crate::evm::EvmError::new)?;
     let rest = RestClient::new(rest_url).map_err(crate::evm::EvmError::new)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|err| crate::evm::EvmError::new(format!("Travix tokio runtime: {err}")))?;
     runtime.block_on(async {
-        let session = rest.login(&signer).await.map_err(crate::evm::EvmError::new)?;
-        let balances = rest.balances(&session.token).await.map_err(crate::evm::EvmError::new)?;
+        let session = rest
+            .login(&signer)
+            .await
+            .map_err(crate::evm::EvmError::new)?;
+        let balances = rest
+            .balances(&session.token)
+            .await
+            .map_err(crate::evm::EvmError::new)?;
         let positions = rest
             .positions(&session.token)
             .await
@@ -796,5 +824,7 @@ fn order_ack_reads_only_the_order_id() {
 #[test]
 fn server_error_with_a_json_error_requires_recovery() {
     let body = r#"{"error":{"code":500,"message":"unavailable"}}"#;
-    assert!(parse_order_response("POST /api/v1/order", reqwest::StatusCode::BAD_GATEWAY, body).is_err());
+    assert!(
+        parse_order_response("POST /api/v1/order", reqwest::StatusCode::BAD_GATEWAY, body).is_err()
+    );
 }

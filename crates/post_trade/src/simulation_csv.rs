@@ -356,7 +356,13 @@ mod tests {
         let timing = ResponseLifecycleTimestamps::default();
 
         write_action(&act(7, ActionType::Submit));
-        write_response(&filled("partial", 400.0, 600.0, FillLiquidity::Passive, false));
+        write_response(&filled(
+            "partial",
+            400.0,
+            600.0,
+            FillLiquidity::Passive,
+            false,
+        ));
         write_action(&act(7, ActionType::Cancel));
         write_response(&filled("last", 600.0, 0.0, FillLiquidity::Aggressive, true));
         write_response(&PostTradeResponseRecord::CancelRejected {

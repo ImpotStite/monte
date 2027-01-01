@@ -109,7 +109,9 @@ impl BasedOrders {
         let applied = self.orders.get(internal_order_id).is_some_and(|parent| {
             orig_qty.is_some_and(|total| total != parent.live.quantity())
                 || price_ticks.is_some_and(|ticks| {
-                    parent.price_ticks.is_some_and(|parent_ticks| ticks != parent_ticks)
+                    parent
+                        .price_ticks
+                        .is_some_and(|parent_ticks| ticks != parent_ticks)
                 })
         });
         let (owner, events) = match self.in_flight_modify_child(internal_order_id) {

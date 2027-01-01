@@ -138,7 +138,8 @@ impl DecimalStep {
 
     /// Exact numerator and number of decimal places for a validated step count.
     pub(crate) fn raw_units(&self, count: u64) -> Result<(u128, u32), String> {
-        self.scaled.checked_mul(u128::from(count))
+        self.scaled
+            .checked_mul(u128::from(count))
             .map(|raw| (raw, self.decimals))
             .ok_or_else(|| "decimal overflow".into())
     }
@@ -194,8 +195,8 @@ impl DecimalStep {
         {
             return Err(format!("not a non-negative decimal: {text:?}"));
         }
-        let frac_len = u32::try_from(frac_part.len())
-            .map_err(|_| format!("too many decimals in {text:?}"))?;
+        let frac_len =
+            u32::try_from(frac_part.len()).map_err(|_| format!("too many decimals in {text:?}"))?;
         let digits = format!("{int_part}{frac_part}");
         let raw = digits
             .parse::<u128>()
@@ -272,7 +273,10 @@ mod tests {
         assert_eq!(format_biguint_decimal(&BigUint::from(0u32), 0), "0");
         assert_eq!(format_biguint_decimal(&BigUint::from(0u32), 6), "0");
         assert_eq!(format_biguint_decimal(&BigUint::from(5u32), 6), "0.000005");
-        assert_eq!(format_biguint_decimal(&BigUint::from(1_500_000u32), 6), "1.5");
+        assert_eq!(
+            format_biguint_decimal(&BigUint::from(1_500_000u32), 6),
+            "1.5"
+        );
         assert_eq!(format_biguint_decimal(&BigUint::from(2_000_000u32), 6), "2");
         let huge = BigUint::from(u128::MAX) * BigUint::from(100u32);
         assert_eq!(format_biguint_decimal(&huge, 2), u128::MAX.to_string());
@@ -293,7 +297,10 @@ mod tests {
     #[test]
     fn decimal_step_quantize_format_and_signed_parsing() {
         let step = DecimalStep::parse("0.05", "test", "tick").unwrap();
-        assert_eq!(step.quantize_positive(1.25, "price").unwrap(), (25, "1.25".to_owned()));
+        assert_eq!(
+            step.quantize_positive(1.25, "price").unwrap(),
+            (25, "1.25".to_owned())
+        );
         assert!(step.quantize_positive(1.23, "price").is_err());
         assert_eq!(step.format_units(20), "1");
         assert_eq!(step.format_signed_units(-25), "-1.25");

@@ -217,7 +217,12 @@ pub(crate) fn is_sui_object_id(value: &str) -> bool {
     })
 }
 
-fn validate_url(value: Option<&str>, path: &str, required: bool, errors: &mut Vec<ValidationError>) {
+fn validate_url(
+    value: Option<&str>,
+    path: &str,
+    required: bool,
+    errors: &mut Vec<ValidationError>,
+) {
     match value.map(str::trim) {
         None if required => errors.push(ValidationError::new(path, "missing string field")),
         None => {}
@@ -276,7 +281,10 @@ pub(crate) fn validate_aftermath_perps_venue(
     validate_url(venue.api_url.as_deref(), "venue.api_url", false, errors);
     if let Some(stream_url) = venue.stream_url.as_deref().map(str::trim) {
         if stream_url.is_empty() {
-            errors.push(ValidationError::new("venue.stream_url", "must be non-empty"));
+            errors.push(ValidationError::new(
+                "venue.stream_url",
+                "must be non-empty",
+            ));
         } else if !(stream_url.starts_with("http://")
             || stream_url.starts_with("https://")
             || stream_url.starts_with("ws://")
@@ -435,7 +443,11 @@ mod tests {
         assert!(errors.iter().any(|e| e.path == "venue.instrument"));
         assert!(errors.iter().any(|e| e.path == "venue.grpc_url"));
         assert!(errors.iter().any(|e| e.path == "venue.market_id"));
-        assert!(errors.iter().any(|e| e.path == "venue.call_package_override"));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.path == "venue.call_package_override")
+        );
     }
 
     #[test]

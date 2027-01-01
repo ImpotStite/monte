@@ -5,9 +5,7 @@ use crate::order_rules::qfex_order_rules;
 use crate::worker_venue::{WorkerLiveExecutionVenue, guard};
 use monte_config::{QfexVenueConfig, VenueConfig};
 use monte_strategy::OrderSizeRules;
-use monte_venues::qfex::{
-    self, QfexCredentials, QfexLiveConfig, connect_qfex_live_venue,
-};
+use monte_venues::qfex::{self, QfexCredentials, QfexLiveConfig, connect_qfex_live_venue};
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,8 +43,8 @@ pub fn qfex_shutdown_grace(venue: &QfexVenueConfig) -> Duration {
 pub fn qfex_credentials(venue: &QfexVenueConfig) -> Result<QfexCredentials, String> {
     let key_env = venue.api_key_env();
     let secret_env = venue.api_secret_env();
-    let api_key = std::env::var(key_env)
-        .map_err(|_| format!("missing QFEX API key env var {key_env}"))?;
+    let api_key =
+        std::env::var(key_env).map_err(|_| format!("missing QFEX API key env var {key_env}"))?;
     let api_secret = std::env::var(secret_env)
         .map_err(|_| format!("missing QFEX API secret env var {secret_env}"))?;
     if api_key.trim().is_empty() {

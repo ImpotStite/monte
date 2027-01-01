@@ -132,7 +132,10 @@ pub(crate) enum PrevSequenceCheck {
     /// Stale or duplicate delta (`seq <= last_update_id`); ignore without resyncing.
     Stale,
     /// Sequence gap (`prev_seq != Some(last_update_id)`); caller must invalidate and resubscribe.
-    Gap { expected_prev: i64, got_prev: Option<i64> },
+    Gap {
+        expected_prev: i64,
+        got_prev: Option<i64>,
+    },
 }
 
 /// A [`LocalBook`] paired with the latest applied venue sequence ID, shared by

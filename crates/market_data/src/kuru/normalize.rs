@@ -1,3 +1,4 @@
+use anyhow::{Context, Result};
 use monte_core::{InstrumentId, Side, Timestamp};
 use monte_engine::{
     BookSnapshot, KuruAddOrderUpdate, KuruCancelOrderUpdate, KuruSourceEventType,
@@ -8,7 +9,6 @@ use monte_feed::{
     TradeUpdate,
 };
 use monte_feed::{OrderKeyedBook, remove_orders_crossed_by};
-use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]

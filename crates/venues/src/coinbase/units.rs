@@ -125,10 +125,14 @@ impl MarketUnits {
         let base_increment = parse_positive(&product.base_increment, "base_increment")?;
         let price_decimals = decimal_places(&product.quote_increment);
         let size_decimals = decimal_places(&product.base_increment);
-        let base_min_size = parse_optional_positive(product.base_min_size.as_deref(), "base_min_size")?;
-        let base_max_size = parse_optional_positive(product.base_max_size.as_deref(), "base_max_size")?;
-        let quote_min_size = parse_optional_positive(product.quote_min_size.as_deref(), "quote_min_size")?;
-        let quote_max_size = parse_optional_positive(product.quote_max_size.as_deref(), "quote_max_size")?;
+        let base_min_size =
+            parse_optional_positive(product.base_min_size.as_deref(), "base_min_size")?;
+        let base_max_size =
+            parse_optional_positive(product.base_max_size.as_deref(), "base_max_size")?;
+        let quote_min_size =
+            parse_optional_positive(product.quote_min_size.as_deref(), "quote_min_size")?;
+        let quote_max_size =
+            parse_optional_positive(product.quote_max_size.as_deref(), "quote_max_size")?;
         Ok(Self {
             product_id: product.product_id.clone(),
             base_currency: product.base_currency_id.clone(),
@@ -163,7 +167,11 @@ impl MarketUnits {
     /// Validate `price` and `quantity` against the product's price grid, size
     /// grid, and min/max limits, returning `(limit_price, base_size)` strings
     /// formatted to the product's exact decimals.
-    pub fn format_order(&self, price: f64, quantity: f64) -> Result<(String, String), RejectReason> {
+    pub fn format_order(
+        &self,
+        price: f64,
+        quantity: f64,
+    ) -> Result<(String, String), RejectReason> {
         let price_text = self.format_price(price)?;
         let size_text = self.format_size(quantity)?;
         self.check_notional(price, quantity)?;

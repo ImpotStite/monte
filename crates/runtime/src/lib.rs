@@ -31,6 +31,7 @@ pub mod edgex;
 pub mod extended;
 pub mod hellotrade;
 pub mod hyperliquid;
+pub mod kalshi;
 pub mod kraken;
 pub mod lighter;
 pub(crate) mod live_feed_health;
@@ -38,11 +39,10 @@ pub(crate) mod markouts;
 pub mod okx;
 mod onchain;
 pub mod order_rules;
+pub mod output_access;
 pub(crate) mod own_order_valuation;
 pub mod phoenix;
-pub mod output_access;
 pub mod polymarket;
-pub mod kalshi;
 pub mod qfex;
 pub mod secrets_env;
 pub mod signal_runner;
@@ -105,7 +105,10 @@ fn validate_kuru2_passive_fill(
     if !fill.price.is_finite() || fill.price <= 0.0 {
         return Err(monte_execution::OrderManagerError::InvalidOrder {
             field: "price",
-            message: format!("KURU2 passive fill price {} must be positive finite", fill.price),
+            message: format!(
+                "KURU2 passive fill price {} must be positive finite",
+                fill.price
+            ),
         });
     }
     if (fill.price - order.price).abs() > kuru2_passive_price_slack(order.price) {
@@ -238,13 +241,9 @@ fn kuru2_fill_order<'a>(
                 && order.venue_order_id.as_ref() == Some(venue_order_id)
         })
     };
-    named()
-        .find(|order| order.is_open())
-        .or_else(|| {
-            named().find(|order| {
-                matches!(order.status, OrderStatus::Canceled | OrderStatus::Expired)
-            })
-        })
+    named().find(|order| order.is_open()).or_else(|| {
+        named().find(|order| matches!(order.status, OrderStatus::Canceled | OrderStatus::Expired))
+    })
 }
 
 /// A KURU2 maker fill from market data, before it is matched to an order.
@@ -1289,7 +1288,11 @@ mod tests {
             0.0
         );
 
-        let trade_update = |timestamp, trade_id, filled_size, filled_size_raw, remaining_size_raw| {
+        let trade_update = |timestamp,
+                            trade_id,
+                            filled_size,
+                            filled_size_raw,
+                            remaining_size_raw| {
             let remaining_size = remaining_size_raw as f64 / 1e10;
             MarketDataUpdate::kuru2_trade_order(
                 "KURU2.MONUSDC",
@@ -1324,13 +1327,8 @@ mod tests {
         };
 
         // Partial fill from an earlier block, followed by a fill that emptied the order.
-        let partial = MarketDataPacket::single(trade_update(
-            4,
-            71,
-            0.002,
-            20_000_000,
-            9_999_980_000_000,
-        ));
+        let partial =
+            MarketDataPacket::single(trade_update(4, 71, 0.002, 20_000_000, 9_999_980_000_000));
         let orders: Vec<&LiveOrder> = bot.runner.engine.order_manager.orders().values().collect();
         assert!(kuru2_unmatched_own_fills(&partial, &instrument, &orders, 42).is_empty());
         bot.on_market_data_packet(partial).unwrap();
@@ -1506,9 +1504,11 @@ mod tests {
 
         // Above-limit and below-limit passive fills are both rejected on KURU2.
         for (trade_id, bad_price) in [(999, 500.0), (1000, 1.0)] {
-            let err =
-                process_kuru_market_data_order_fills(&mut bot.runner, &make_packet(trade_id, bad_price, 0.0))
-                    .unwrap_err();
+            let err = process_kuru_market_data_order_fills(
+                &mut bot.runner,
+                &make_packet(trade_id, bad_price, 0.0),
+            )
+            .unwrap_err();
             assert!(
                 format!("{err:?}").contains("price"),
                 "expected price rejection for {bad_price}, got {err:?}"

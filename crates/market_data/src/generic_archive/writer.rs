@@ -8,12 +8,7 @@ use apache_avro::{Schema as AvroSchema, types::Value as AvroValue};
 use monte_core::Timestamp;
 use monte_engine::MarketDataPacket;
 use serde_json::json;
-use std::{
-    collections::BTreeMap,
-    path::PathBuf,
-    sync::LazyLock,
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock, time::Duration};
 
 pub const CANONICAL_MARKET_EVENT_SCHEMA: &str =
     include_str!("../../schemas/canonical_market_event.avsc");
@@ -62,8 +57,10 @@ pub(crate) fn sanitize_path_component(raw: &str, label: &str) -> Result<String> 
 /// Channel names must round-trip exactly through archive selection.
 pub(crate) fn sanitize_channel_component(raw: &str) -> Result<String> {
     ensure!(
-        !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_lowercase()
-            || b.is_ascii_digit() || matches!(b, b'_' | b'-')),
+        !raw.is_empty()
+            && raw
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')),
         "invalid channel path component: {raw:?}"
     );
     Ok(raw.to_owned())
@@ -215,11 +212,10 @@ impl EnvelopeArchiveWriters {
         let packet_ns = i64::try_from(packet.timestamp())
             .context("packetTimestampNs exceeds i64")
             .map_err(WritePacketError::InvalidMessage)?;
-        let received_timestamp_ns = i64::try_from(
-            meta.received_ts_ns.unwrap_or_else(|| packet.timestamp()),
-        )
-        .context("receivedTimestampNs exceeds i64")
-        .map_err(WritePacketError::InvalidMessage)?;
+        let received_timestamp_ns =
+            i64::try_from(meta.received_ts_ns.unwrap_or_else(|| packet.timestamp()))
+                .context("receivedTimestampNs exceeds i64")
+                .map_err(WritePacketError::InvalidMessage)?;
         let event_timestamp_ns =
             i64::try_from(meta.event_ts_ns.unwrap_or_else(|| packet.timestamp()))
                 .context("eventTimestampNs exceeds i64")
@@ -376,7 +372,9 @@ impl EnvelopeArchiveWriters {
         let mut first_error = None;
         for stream in self.streams.values_mut() {
             let estimated_now = stream.estimated_now_ns(wall_now_ns);
-            if let Err(error) = stream.writer.close_at(estimated_now.max(stream.last_row_ts_ns.saturating_add(1)))
+            if let Err(error) = stream
+                .writer
+                .close_at(estimated_now.max(stream.last_row_ts_ns.saturating_add(1)))
                 && first_error.is_none()
             {
                 first_error = Some(error);

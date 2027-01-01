@@ -187,7 +187,10 @@ impl Tx {
                 out.push_str(",\"TimeInForce\":0,\"Time\":0");
             }
         }
-        let _ = write!(out, ",\"ExpiredAt\":{expired_at_ms},\"Nonce\":{nonce},\"Sig\":\"");
+        let _ = write!(
+            out,
+            ",\"ExpiredAt\":{expired_at_ms},\"Nonce\":{nonce},\"Sig\":\""
+        );
         base64::engine::general_purpose::STANDARD.encode_string(signature, &mut out);
         match *self {
             Self::CancelAllOrders {
@@ -432,7 +435,11 @@ mod tests {
             let nonce = reference["Nonce"].as_i64().unwrap();
             let expired_at = reference["ExpiredAt"].as_i64().unwrap();
             let signed = tx.sign(&CONTEXT, &mut signer, nonce, expired_at).unwrap();
-            assert_eq!(signed.tx_info, tx_info.replace(&signature, expected), "{name}");
+            assert_eq!(
+                signed.tx_info,
+                tx_info.replace(&signature, expected),
+                "{name}"
+            );
         }
         assert_eq!(
             auth_token(&CONTEXT, &mut signer, 1_795_900_000).unwrap(),

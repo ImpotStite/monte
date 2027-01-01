@@ -1,10 +1,9 @@
 use super::*;
 use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
 use crate::test_env::{
-    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, assert_recorder_stops,
-    captured_envelopes, capturing_nats,
-    frames, reconnect_books, reconnecting_socket, replay_recent, run_until_done, scripted_socket,
-    segment_files, serve_json, whole_books, write_recorded_instruments,
+    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, assert_recorder_stops, captured_envelopes,
+    capturing_nats, frames, reconnect_books, reconnecting_socket, replay_recent, run_until_done,
+    scripted_socket, segment_files, serve_json, whole_books, write_recorded_instruments,
 };
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -105,10 +104,12 @@ fn reconnect_records_overlapping_trades_once_live_and_in_replay() {
     const INSTRUMENT: &str = "HYPERLIQUID.XYZ.ANTUSDCP";
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let now = chrono::Utc::now().timestamp_millis();
-    let trade = |id: i64| json!({
-        "coin": "xyz:ANT", "side": "B", "px": id.to_string(), "sz": "0.5",
-        "time": now, "hash": "0xabc", "tid": id, "users": ["0x1", "0x2"]
-    });
+    let trade = |id: i64| {
+        json!({
+            "coin": "xyz:ANT", "side": "B", "px": id.to_string(), "sz": "0.5",
+            "time": now, "hash": "0xabc", "tid": id, "users": ["0x1", "0x2"]
+        })
+    };
     let batch = |a, b| json!({"channel": "trades", "data": [trade(a), trade(b)]});
     let socket = runtime.block_on(reconnecting_socket(
         3,
@@ -134,7 +135,9 @@ fn reconnect_records_overlapping_trades_once_live_and_in_replay() {
             let error = run_until_done(&runtime, run_from_env).expect_err("gave up");
             assert_eq!(error.to_string(), "gave up after 1 reconnects in a row");
             let prices = |packets: &[monte_engine::MarketDataPacket]| {
-                packets.iter().flat_map(|packet| packet.updates())
+                packets
+                    .iter()
+                    .flat_map(|packet| packet.updates())
                     .filter_map(|update| update.as_trade_update())
                     .map(|trade| trade.price)
                     .collect::<Vec<_>>()
@@ -241,7 +244,10 @@ fn lost_connections_reconnect_in_process() {
         assert_eq!(rows, ["L2Book [101.5]", "L2Book []"]);
     });
     result.expect("stopped, not failed");
-    assert!(elapsed < Duration::from_secs(5), "shutdown took {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "shutdown took {elapsed:?}"
+    );
     assert_eq!(socket.connections.load(Ordering::SeqCst), 1);
 }
 
@@ -647,8 +653,7 @@ fn a_multi_trade_frame_shares_one_envelope_sequence() {
             assert_recorder_stops(&runtime, run_from_env, "closed by the venue");
             let files = segment_files(&root.join("market_data/hyperliquid/events/xyz:ANT"));
             assert_eq!(files.len(), 1, "{files:?}");
-            let reader =
-                apache_avro::Reader::new(std::fs::File::open(&files[0]).unwrap()).unwrap();
+            let reader = apache_avro::Reader::new(std::fs::File::open(&files[0]).unwrap()).unwrap();
             let sequences: Vec<i64> = reader
                 .map(|row| match row.unwrap() {
                     apache_avro::types::Value::Record(fields) => fields
@@ -937,8 +942,8 @@ fn l2_diff_before_snapshot_errors() {
         &["xyz:ANT"],
         &[("HYPERLIQUID_WS_URL", Some(socket.url.as_str()))],
         |_| {
-            let error =
-                run_until_done(&runtime, run_from_env).expect_err("diff before snapshot must error");
+            let error = run_until_done(&runtime, run_from_env)
+                .expect_err("diff before snapshot must error");
             assert!(
                 format!("{error:#}").contains("arrived before snapshot"),
                 "{error:#}"
@@ -984,8 +989,8 @@ fn l2_diff_out_of_bounds_removal_errors() {
         &["xyz:ANT"],
         &[("HYPERLIQUID_WS_URL", Some(socket.url.as_str()))],
         |_| {
-            let error =
-                run_until_done(&runtime, run_from_env).expect_err("out-of-bounds removal must error");
+            let error = run_until_done(&runtime, run_from_env)
+                .expect_err("out-of-bounds removal must error");
             assert!(format!("{error:#}").contains("out of bounds"), "{error:#}");
         },
     );
@@ -1031,12 +1036,11 @@ fn l2_decompress_rejects_malformed_and_oversized_payloads() {
 #[test]
 fn recorded_duplicate_initial_l2_diff_preserves_book_and_replay() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let messages: Vec<JsonValue> = include_str!(
-        "../../../tests/fixtures/hyperliquid_l2_duplicate_startup_2026-12-11.jsonl"
-    )
-    .lines()
-    .map(|line| serde_json::from_str(line).unwrap())
-    .collect();
+    let messages: Vec<JsonValue> =
+        include_str!("../../../tests/fixtures/hyperliquid_l2_duplicate_startup_2026-12-11.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
     let socket = runtime.block_on(scripted_socket(3, messages));
     with_recorder_env(
         &runtime,
@@ -1128,7 +1132,10 @@ fn hip4_outcome_omits_bbo_and_replays_l2_and_trades() {
         }]
     });
     // Outcome markets subscribe to only 2 channels (`l2` and `trades`, no `bbo`).
-    let socket = runtime.block_on(scripted_socket(2, vec![l2_snapshot, unsolicited_bbo, trade]));
+    let socket = runtime.block_on(scripted_socket(
+        2,
+        vec![l2_snapshot, unsolicited_bbo, trade],
+    ));
     with_recorder_env(
         &runtime,
         "hyperliquid_hip4_outcome",
@@ -1152,7 +1159,9 @@ fn hip4_outcome_omits_bbo_and_replays_l2_and_trades() {
             let updates: Vec<_> = packets.into_iter().flat_map(|p| p.into_updates()).collect();
             // Exactly 1 BookSnapshot and 1 PublicTrade (unsolicited bbo ignored).
             assert_eq!(updates.len(), 2, "{updates:?}");
-            let snap = updates[0].as_book_snapshot().expect("first update is l2 snapshot");
+            let snap = updates[0]
+                .as_book_snapshot()
+                .expect("first update is l2 snapshot");
             assert_eq!(snap.bids[0].price, 0.49729);
             assert_eq!(snap.asks[0].price, 0.49772);
             let trade = updates[1]
@@ -1164,5 +1173,3 @@ fn hip4_outcome_omits_bbo_and_replays_l2_and_trades() {
         },
     );
 }
-
-

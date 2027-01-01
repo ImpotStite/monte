@@ -237,7 +237,10 @@ fn external_hold_does_not_mask_a_rate_limit_stop() {
         })
         .unwrap();
     runner.lift(key, now + 2).unwrap();
-    assert_eq!(runner.engine.strategy.effective_mode(), StrategyMode::Stopped);
+    assert_eq!(
+        runner.engine.strategy.effective_mode(),
+        StrategyMode::Stopped
+    );
 }
 
 /// Refused after each of the 1, 2, 4, 8 and 16 s mutes, the strategy goes to
@@ -287,14 +290,11 @@ fn a_strategy_set_back_to_normal_stops_again() {
         }
         refuse_submit(&mut engine, Side::Sell, 101.0, now);
         assert_eq!(engine.strategy.state.mode, StrategyMode::Stopped);
-        engine
-            .strategy
-            .state
-            .set_mode(
-                StrategyMode::Normal,
-                ModeChangeCause::ControlCommand,
-                "set by control command",
-            );
+        engine.strategy.state.set_mode(
+            StrategyMode::Normal,
+            ModeChangeCause::ControlCommand,
+            "set by control command",
+        );
         // Quiet for twice the last mute, so the venue's backoff starts over.
         now += 2 * 16 * SECOND;
     }
@@ -400,7 +400,11 @@ fn a_cancel_refused_while_reconnecting_is_retried_without_stopping() {
                 transaction_hash: None,
             })
             .unwrap();
-        assert!(cycle.order_requests.is_empty(), "{:?}", cycle.order_requests);
+        assert!(
+            cycle.order_requests.is_empty(),
+            "{:?}",
+            cycle.order_requests
+        );
         now += 250 * MS;
         assert_eq!(
             engine.next_deadline(),

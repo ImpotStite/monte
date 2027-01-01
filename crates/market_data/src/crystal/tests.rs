@@ -560,8 +560,8 @@ fn replay_never_starts_from_a_book_not_yet_received() {
         let _ = std::fs::remove_dir_all(&dir);
         write_sidecars(&dir, &config);
         let received_timestamp_ns = received_ms.map(|ms| base + ms * MS);
-        let snapshot = |stamp: i64, block_number, received_timestamp_ns, ids: &[&str]| {
-            StoredSnapshot {
+        let snapshot =
+            |stamp: i64, block_number, received_timestamp_ns, ids: &[&str]| StoredSnapshot {
                 snapshot_timestamp_ns: stamp,
                 block_number,
                 block_hash: "0xseed".into(),
@@ -575,8 +575,7 @@ fn replay_never_starts_from_a_book_not_yet_received() {
                     })
                     .collect(),
                 received_timestamp_ns,
-            }
-        };
+            };
         let placed = |stamp: i64, block_number, received_timestamp_ns, id: &str| StoredEvent {
             timestamp_ns: stamp,
             block_number,

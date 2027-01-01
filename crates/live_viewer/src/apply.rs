@@ -1,9 +1,9 @@
 use crate::state::{AppliedEnvelope, ViewerBook, ViewerFeed, ViewerLevel};
 use crate::trades::ladder_trades;
+use anyhow::Result;
 use monte_core::{BookEvent, BookLevel};
 use monte_engine::MarketDataEngine;
 use monte_market_data::live_consume::{EnvelopeMeta, ParsedEnvelope};
-use anyhow::Result;
 use std::collections::BTreeSet;
 
 pub(crate) fn apply_envelope(

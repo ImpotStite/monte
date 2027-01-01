@@ -24,9 +24,9 @@ use crate::worker::{
     COMMAND_CAPACITY, UntimedRequests, VenueEvent, WorkerCommand, WorkerOutput, WorkerVenue,
     now_timestamp_ns,
 };
+use futures_util::StreamExt;
 use monte_core::InstrumentId;
 use monte_execution::{ExecutionError, OrderEvent, RejectReason};
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -76,8 +76,8 @@ pub(crate) fn spawn_live_venue_with(
     config: BybitLiveConfig,
     limits: RecoveryLimits,
 ) -> Result<(WorkerVenue, BybitStartupInfo), ExecutionError> {
-    let signer = BybitSigner::new(&config.api_key, &config.api_secret)
-        .map_err(ExecutionError::new)?;
+    let signer =
+        BybitSigner::new(&config.api_key, &config.api_secret).map_err(ExecutionError::new)?;
     let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
     spawn_session_with(
         VENUE,
@@ -85,9 +85,8 @@ pub(crate) fn spawn_live_venue_with(
         commands,
         STARTUP_TIMEOUT,
         move |runtime, output| {
-            start(runtime, config, signer, limits, command_rx, output).map(|(info, session)| {
-                (info, session.run())
-            })
+            start(runtime, config, signer, limits, command_rx, output)
+                .map(|(info, session)| (info, session.run()))
         },
     )
 }
@@ -161,11 +160,7 @@ fn start(
     )
     .map_err(|error| error.message().to_owned())?;
 
-    let mut orders = BybitOrders::new(
-        config.instrument.clone(),
-        units,
-        now_timestamp_ns(),
-    );
+    let mut orders = BybitOrders::new(config.instrument.clone(), units, now_timestamp_ns());
 
     let (private_ws, trade_ws) = runtime.block_on(async {
         if let Some(lev) = leverage_str.as_deref() {
@@ -509,7 +504,10 @@ impl Rest {
     async fn signed_post(&self, path: &str, body: &Value, what: &str) -> Result<Value, String> {
         let body_str = body.to_string();
         let url = format!("{}{path}", self.rest_url);
-        let mut req = self.http.post(&url).header("content-type", "application/json");
+        let mut req = self
+            .http
+            .post(&url)
+            .header("content-type", "application/json");
         for (name, val) in self.signer.rest_headers(now_unix_ms(), &body_str) {
             req = req.header(name, val);
         }
@@ -563,7 +561,10 @@ impl Rest {
         extra_linear_settle_coin: Option<&str>,
     ) -> Result<Vec<(Category, String, String)>, String> {
         let mut queries: Vec<(Category, String)> = vec![
-            (Category::Spot, "category=spot&openOnly=0&limit=50".to_owned()),
+            (
+                Category::Spot,
+                "category=spot&openOnly=0&limit=50".to_owned(),
+            ),
             (
                 Category::Linear,
                 "category=linear&settleCoin=USDT&openOnly=0&limit=50".to_owned(),

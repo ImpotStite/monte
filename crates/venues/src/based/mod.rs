@@ -255,7 +255,10 @@ pub async fn fetch_definitions(
         symbols: Vec::new(),
     };
     let spot = if has_category(Category::Spot) {
-        let url = format!("{}/api/v3/exchangeInfo", spot_rest_url.trim_end_matches('/'));
+        let url = format!(
+            "{}/api/v3/exchangeInfo",
+            spot_rest_url.trim_end_matches('/')
+        );
         get_json(http, "Based", &url).await?
     } else {
         empty.clone()

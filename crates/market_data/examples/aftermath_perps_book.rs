@@ -207,7 +207,10 @@ impl Run {
     }
 }
 
-fn fixture_line(checkpoint: &CheckpointEvents, event: &monte_venues::sui::chain::ChainEvent) -> String {
+fn fixture_line(
+    checkpoint: &CheckpointEvents,
+    event: &monte_venues::sui::chain::ChainEvent,
+) -> String {
     serde_json::json!({
         "checkpoint": checkpoint.sequence,
         "timestampMs": checkpoint.timestamp_ms,

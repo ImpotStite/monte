@@ -363,7 +363,9 @@ fn parse_positive_f64_field(value: &Value, label: &str) -> Result<f64, Execution
     let parsed = non_empty_str(value)
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v > 0.0)
-        .ok_or_else(|| ExecutionError::new(format!("Bybit execution has invalid {label}: {value}")))?;
+        .ok_or_else(|| {
+            ExecutionError::new(format!("Bybit execution has invalid {label}: {value}"))
+        })?;
     Ok(parsed)
 }
 
@@ -376,10 +378,7 @@ pub(super) fn parse_u64_field(value: &Value) -> Option<u64> {
 fn is_liquidation_cancel(cancel_type: &str) -> bool {
     matches!(
         cancel_type,
-        "CancelAllBeforeLiq"
-            | "CancelByPrepareLiq"
-            | "CancelAllBeforeAdl"
-            | "CancelByPrepareAdl"
+        "CancelAllBeforeLiq" | "CancelByPrepareLiq" | "CancelAllBeforeAdl" | "CancelByPrepareAdl"
     )
 }
 
@@ -430,7 +429,8 @@ pub(super) fn classify_submit_code(code: i64, msg: &str) -> RejectReason {
                 RejectReason::InvalidPrice(text)
             } else if lower.contains("qty") || lower.contains("quantity") {
                 RejectReason::InvalidSize(text)
-            } else if lower.contains("notional") || lower.contains("value") || lower.contains("amt") {
+            } else if lower.contains("notional") || lower.contains("value") || lower.contains("amt")
+            {
                 RejectReason::BelowMinimumValue(text)
             } else {
                 RejectReason::InvalidOrder(text)
@@ -464,10 +464,11 @@ fn classify_reject_reason(reason: &str) -> RejectReason {
         "EC_InvalidAmount" | "EC_InvalidBaseValue" => {
             RejectReason::BelowMinimumValue(reason.to_owned())
         }
-        "EC_DuplicatedClOrdID" | "EC_MissingClOrdID" | "EC_UnknownOrderType"
-        | "EC_UnknownSide" | "EC_UnknownTimeInForce" => {
-            RejectReason::InvalidOrder(reason.to_owned())
-        }
+        "EC_DuplicatedClOrdID"
+        | "EC_MissingClOrdID"
+        | "EC_UnknownOrderType"
+        | "EC_UnknownSide"
+        | "EC_UnknownTimeInForce" => RejectReason::InvalidOrder(reason.to_owned()),
         other => RejectReason::VenueError(other.to_owned()),
     }
 }
@@ -565,19 +566,28 @@ mod tests {
     fn classify_submit_code_pins_linear_and_spot_codes() {
         for code in [10006, 10018, 10403, 10429] {
             assert!(
-                matches!(classify_submit_code(code, "rate"), RejectReason::RateLimited(_)),
+                matches!(
+                    classify_submit_code(code, "rate"),
+                    RejectReason::RateLimited(_)
+                ),
                 "code {code} should map to RateLimited"
             );
         }
         for code in [110003, 170132, 170133, 170134, 170192, 170193, 170194] {
             assert!(
-                matches!(classify_submit_code(code, "price"), RejectReason::InvalidPrice(_)),
+                matches!(
+                    classify_submit_code(code, "price"),
+                    RejectReason::InvalidPrice(_)
+                ),
                 "code {code} should map to InvalidPrice"
             );
         }
         for code in [110017, 170135, 170136, 170137, 170148] {
             assert!(
-                matches!(classify_submit_code(code, "qty"), RejectReason::InvalidSize(_)),
+                matches!(
+                    classify_submit_code(code, "qty"),
+                    RejectReason::InvalidSize(_)
+                ),
                 "code {code} should map to InvalidSize"
             );
         }
@@ -592,7 +602,10 @@ mod tests {
         }
         for code in [110072, 170141] {
             assert!(
-                matches!(classify_submit_code(code, "dup"), RejectReason::InvalidOrder(_)),
+                matches!(
+                    classify_submit_code(code, "dup"),
+                    RejectReason::InvalidOrder(_)
+                ),
                 "code {code} should map to InvalidOrder"
             );
         }

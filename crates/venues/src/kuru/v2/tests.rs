@@ -1836,7 +1836,11 @@ fn the_shutdown_sweep_signs_the_current_authorization_epoch() {
     rpc.extend((1..slots::MAX_SLOTS).map(|_| word(0)));
     rpc.push((
         "eth_getTransactionReceipt",
-        receipt_with(vec![wallet_log(1, LOST_LAST_NONCE + 1, &["shutdown-cancel"])]),
+        receipt_with(vec![wallet_log(
+            1,
+            LOST_LAST_NONCE + 1,
+            &["shutdown-cancel"],
+        )]),
     ));
     rpc.push((
         "eth_getBlockByNumber",
@@ -1845,7 +1849,13 @@ fn the_shutdown_sweep_signs_the_current_authorization_epoch() {
     rpc.extend((0..slots::MAX_SLOTS).map(|_| word(0)));
     let (rpc_url, _rpc_server) = mock_rpc(rpc);
     let (relay_url, relay_server) = mock_relay(vec![broadcast(&hash("b1"))]);
-    let mut relays = vec![Kuru2Relay::for_test_key(relay_url, 1, 3, LOST_LAST_NONCE, true)];
+    let mut relays = vec![Kuru2Relay::for_test_key(
+        relay_url,
+        1,
+        3,
+        LOST_LAST_NONCE,
+        true,
+    )];
     let config = KuruRpcTransactionClientConfig::new(rpc_url, format!("{:064x}", 1))
         .with_chain_id(143)
         .with_fees(100, 2);

@@ -18,8 +18,8 @@ use monte_config::SignalConfig;
 use monte_core::SignalId;
 
 use crate::{
-    BuildError, Dependency, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue, ValueType,
-    required_id, required_signal_id_param,
+    BuildError, Dependency, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
+    ValueType, required_id, required_signal_id_param,
 };
 
 #[derive(Clone, Debug)]

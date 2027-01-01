@@ -6,10 +6,10 @@ use super::segments::Segments;
 use super::{ArchivedSide, collect_packets};
 use crate::avro_files::{discover_avro_files, ensure_partition_covers_end};
 use crate::level_events::{BOOK_TRADE_TYPE, Level, LevelChange, RPI_TRADE_TYPE, is_print};
+use anyhow::{Context, Result};
 use monte_core::{InstrumentId, Side, Timestamp};
 use monte_engine::{MarketDataPacket, MarketDataUpdate};
 use monte_feed::TradeUpdate;
-use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 

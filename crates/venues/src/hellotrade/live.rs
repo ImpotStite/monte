@@ -34,9 +34,9 @@ use crate::resting_at_startup::{RestingAtStartup, RestingOrders, cancel_resting_
 use crate::worker::{
     COMMAND_CAPACITY, UntimedRequests, WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns,
 };
+use futures_util::{SinkExt, StreamExt};
 use monte_core::{InstrumentId, InternalOrderId};
 use monte_execution::{ExecutionError, FeeBps};
-use futures_util::{SinkExt, StreamExt};
 use recovery::Rest;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -303,8 +303,9 @@ impl Session {
                         ),
                     ));
                     let orders = &self.orders;
-                    self.untimed
-                        .settle(&self.output, |internal_order_id| orders.cancel_waits(internal_order_id));
+                    self.untimed.settle(&self.output, |internal_order_id| {
+                        orders.cancel_waits(internal_order_id)
+                    });
                     return Err(end);
                 }
                 self.apply(WorkerCommand::Submit(request.submit));
@@ -326,11 +327,10 @@ impl Session {
                 Err(reason) => self.output.emit_all(command.rejected(now, reason)),
             },
             WorkerCommand::Cancel(request) => match self.orders.cancel(request, now) {
-                CancelAction::Send(message) => self.outbox.push_back((
-                    message,
-                    None,
-                    vec![request.internal_order_id.clone()],
-                )),
+                CancelAction::Send(message) => {
+                    self.outbox
+                        .push_back((message, None, vec![request.internal_order_id.clone()]))
+                }
                 CancelAction::Deferred => {}
                 CancelAction::Refused(reason) => {
                     self.output.emit_all(command.rejected(now, reason));

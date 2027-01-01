@@ -252,7 +252,10 @@ async fn handle_http(stream: &mut tokio::net::TcpStream, state: Arc<Mutex<FakeSt
     let full_path = rl.next().unwrap_or("");
     let path = full_path.split('?').next().unwrap_or(full_path);
 
-    let has_sig = lines.any(|l| l.to_ascii_lowercase().starts_with("kalshi-access-signature:"));
+    let has_sig = lines.any(|l| {
+        l.to_ascii_lowercase()
+            .starts_with("kalshi-access-signature:")
+    });
     state.lock().unwrap().paths.push(full_path.to_owned());
     if has_sig {
         state.lock().unwrap().signed_requests += 1;
@@ -451,12 +454,16 @@ fn route_http(
                 }),
             );
         }
-        return (200, json!({ "balance": 100000, "balance_dollars": "1000.0000" }));
+        return (
+            200,
+            json!({ "balance": 100000, "balance_dollars": "1000.0000" }),
+        );
     }
 
     // Create order
     if method == "POST"
-        && (path == "/trade-api/v2/portfolio/events/orders" || path == "/trade-api/v2/margin/orders")
+        && (path == "/trade-api/v2/portfolio/events/orders"
+            || path == "/trade-api/v2/margin/orders")
     {
         if let Some((code, body)) = st.next_submit_error.take() {
             return (code, body);
@@ -466,7 +473,9 @@ fn route_http(
         st.next_id += 1;
         let cloid = req["client_order_id"].as_str().unwrap_or("").to_owned();
         let count = req["count"].as_str().unwrap_or("1.00").to_owned();
-        let tif = req["time_in_force"].as_str().unwrap_or("good_till_canceled");
+        let tif = req["time_in_force"]
+            .as_str()
+            .unwrap_or("good_till_canceled");
         let is_ioc = tif == "immediate_or_cancel";
         if !is_ioc {
             let order_ticker = req["ticker"]
@@ -580,7 +589,11 @@ fn route_http(
     (404, json!({ "code": "not_found", "message": path }))
 }
 
-fn test_config(server: &FakeKalshiServer, category: KalshiCategory, ticker: &str) -> KalshiLiveConfig {
+fn test_config(
+    server: &FakeKalshiServer,
+    category: KalshiCategory,
+    ticker: &str,
+) -> KalshiLiveConfig {
     let instrument = super::canonical_instrument_id(category, ticker).unwrap();
     let tick_size = match category {
         KalshiCategory::Event => 0.01,
@@ -853,12 +866,22 @@ fn event_lifecycle_submit_fill_amend_cancel_and_shutdown() {
 
     // 1. Submit GTC bid
     venue
-        .submit(make_submit("o1", "KALSHI.KXTEST-26DEC", Side::Buy, 0.55, 10.0, true))
+        .submit(make_submit(
+            "o1",
+            "KALSHI.KXTEST-26DEC",
+            Side::Buy,
+            0.55,
+            10.0,
+            true,
+        ))
         .unwrap();
     let evs = drain_until(&mut venue, |e| {
         e.iter().any(|ev| matches!(ev, OrderEvent::Accepted { .. }))
     });
-    assert!(evs.iter().any(|ev| matches!(ev, OrderEvent::Accepted { .. })));
+    assert!(
+        evs.iter()
+            .any(|ev| matches!(ev, OrderEvent::Accepted { .. }))
+    );
 
     // 2. Partial fill over WS + duplicate fill ignored
     let fill_msg = json!({
@@ -1037,8 +1060,15 @@ fn perp_reconnect_reconciles_missed_fill_and_position() {
     server.drop_ws();
 
     let evs = drain_until(&mut venue, |e| {
-        e.iter()
-            .any(|ev| matches!(ev, OrderEvent::Filled { left_book: true, .. }))
+        e.iter().any(|ev| {
+            matches!(
+                ev,
+                OrderEvent::Filled {
+                    left_book: true,
+                    ..
+                }
+            )
+        })
     });
     assert!(evs.iter().any(|ev| matches!(ev,
         OrderEvent::Filled { fee_quote, timestamp: 1_797_206_400_123_000_000, .. }
@@ -1054,9 +1084,20 @@ fn a_rest_send_leaves_send_done_ts_empty() {
     let cfg = test_config(&server, KalshiCategory::Event, "KXTIME");
     let (mut venue, _) = connect_kalshi_live_venue(cfg).unwrap();
     venue
-        .submit(make_submit("timed", "KALSHI.KXTIME", Side::Buy, 0.55, 1.0, true))
+        .submit(make_submit(
+            "timed",
+            "KALSHI.KXTIME",
+            Side::Buy,
+            0.55,
+            1.0,
+            true,
+        ))
         .unwrap();
-    crate::worker::assert_sent_and_answered(&mut venue, "timed", crate::worker::WriteTime::Unmeasured);
+    crate::worker::assert_sent_and_answered(
+        &mut venue,
+        "timed",
+        crate::worker::WriteTime::Unmeasured,
+    );
 }
 
 #[test]
@@ -1071,12 +1112,26 @@ fn every_request_is_timed_sent_or_not() {
 
     // 1. Local reject (off-tick price) -> not sent, still timed
     venue
-        .submit(make_submit("local-bad", "KALSHI.KXTIME", Side::Buy, 0.555, 1.0, true))
+        .submit(make_submit(
+            "local-bad",
+            "KALSHI.KXTIME",
+            Side::Buy,
+            0.555,
+            1.0,
+            true,
+        ))
         .unwrap();
 
     // 2. Venue reject (post_only cross) -> sent, timed
     venue
-        .submit(make_submit("venue-cross", "KALSHI.KXTIME", Side::Buy, 0.55, 1.0, true))
+        .submit(make_submit(
+            "venue-cross",
+            "KALSHI.KXTIME",
+            Side::Buy,
+            0.55,
+            1.0,
+            true,
+        ))
         .unwrap();
 
     let evs = drain_until(&mut venue, |e| e.len() >= 2);
@@ -1100,10 +1155,7 @@ fn every_request_is_timed_sent_or_not() {
     crate::worker::assert_send_timings_unordered(
         &mut venue,
         crate::worker::WriteTime::Unmeasured,
-        [
-            ("local-bad", false),
-            ("venue-cross", true),
-        ],
+        [("local-bad", false), ("venue-cross", true)],
     );
 }
 

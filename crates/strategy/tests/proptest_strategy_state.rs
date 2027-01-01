@@ -11,8 +11,17 @@ use proptest::prelude::*;
 
 #[derive(Clone, Debug)]
 enum MarkInput {
-    Finite { fv: f64, pos_val: f64, start_val: f64, dt_ns: u64 },
-    NonFinite { which: u8, kind: u8, dt_ns: u64 },
+    Finite {
+        fv: f64,
+        pos_val: f64,
+        start_val: f64,
+        dt_ns: u64,
+    },
+    NonFinite {
+        which: u8,
+        kind: u8,
+        dt_ns: u64,
+    },
     InvalidMarks,
 }
 

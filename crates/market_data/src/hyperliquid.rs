@@ -5,12 +5,12 @@ use crate::live_publish::{
     new_publisher_session_id,
 };
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
-use crate::recorder_output;
 use crate::recorder_common::{
     AvroCodecChoice, WsStr, env_var_any, initial_lookback_env, json_scalar_to_string,
     market_data_root_env, now_timestamp_ns, parse_decimal_f64, parse_segment_duration_env,
     rest_client, run_seconds_env, timestamp_ms_to_ns,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{
     Connection, DEFAULT_SILENCE_LIMIT, Handled, Session, bail_lost, connect_websocket,
     drain_ready_frames, record_connections, skip_interval,
@@ -28,7 +28,10 @@ use dotenvy::dotenv;
 use futures_util::{Sink, SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json, value::RawValue};
-use std::{collections::{HashMap, VecDeque}, path::PathBuf};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+};
 use tokio::time::{Duration, Instant, sleep_until};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
@@ -213,7 +216,11 @@ impl App {
             })?;
         }
         self.flush_live()?;
-        Ok(self.markets.values().map(|market| market.writer.rotation_queue()).collect())
+        Ok(self
+            .markets
+            .values()
+            .map(|market| market.writer.rotation_queue())
+            .collect())
     }
 
     async fn refresh_config<S>(&mut self, ws: &mut S, new_config: Config) -> Result<()>
@@ -615,12 +622,10 @@ impl MarketRuntime {
                 asks,
                 self.instrument.as_str(),
             )],
-            HyperliquidPayload::Bbo { bid, ask } => self.book.apply_bbo_live(
-                venue_timestamp_ns,
-                *bid,
-                *ask,
-                self.instrument.as_str(),
-            ),
+            HyperliquidPayload::Bbo { bid, ask } => {
+                self.book
+                    .apply_bbo_live(venue_timestamp_ns, *bid, *ask, self.instrument.as_str())
+            }
             HyperliquidPayload::Trade {
                 side,
                 price,
@@ -639,12 +644,19 @@ impl MarketRuntime {
                     .and_then(|s| crate::replay::parse_hex_bytes::<20>(s));
                 let mut updates = vec![monte_engine::MarketDataUpdate::public_trade_update(
                     self.instrument.clone(),
-                    monte_feed::PublicTradeUpdate::Hyperliquid(monte_feed::HyperliquidTradeUpdate {
-                        trade_update: monte_feed::TradeUpdate::new(ts, side.core(), *price, *size),
-                        tx_hash,
-                        buyer,
-                        seller,
-                    }),
+                    monte_feed::PublicTradeUpdate::Hyperliquid(
+                        monte_feed::HyperliquidTradeUpdate {
+                            trade_update: monte_feed::TradeUpdate::new(
+                                ts,
+                                side.core(),
+                                *price,
+                                *size,
+                            ),
+                            tx_hash,
+                            buyer,
+                            seller,
+                        },
+                    ),
                 )];
                 crate::replay::mark_venue_time(&mut updates, venue_timestamp_ns);
                 updates

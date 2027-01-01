@@ -263,7 +263,16 @@ mod tests {
         assert_eq!(outcome.price(0.00024).unwrap(), "0.00024");
         assert_eq!(outcome.price(0.49729).unwrap(), "0.49729");
         assert_eq!(outcome.price(0.99976).unwrap(), "0.99976");
-        for bad in [0.0, -0.1, f64::NAN, f64::INFINITY, 1.0, 1.0 - 1e-16, 1.05, 0.123456] {
+        for bad in [
+            0.0,
+            -0.1,
+            f64::NAN,
+            f64::INFINITY,
+            1.0,
+            1.0 - 1e-16,
+            1.05,
+            0.123456,
+        ] {
             assert!(outcome.price(bad).is_err(), "{bad}");
         }
         assert_eq!(outcome.quantity(10.0).unwrap(), 10);

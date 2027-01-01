@@ -506,7 +506,12 @@ mod tests {
         }
         let sequences: Vec<(&InstrumentId, Vec<u64>)> = simulator
             .activity()
-            .map(|(id, activity)| (id, activity.iter().map(|activity| activity.sequence).collect()))
+            .map(|(id, activity)| {
+                (
+                    id,
+                    activity.iter().map(|activity| activity.sequence).collect(),
+                )
+            })
             .collect();
         assert_eq!(sequences, [(&first, vec![1]), (&last, vec![0, 2])]);
     }

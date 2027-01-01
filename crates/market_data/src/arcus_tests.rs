@@ -62,22 +62,48 @@ fn listed() -> Value {
 
 #[test]
 fn parses_deltas_images_and_the_end_of_the_image_channel() {
-    let ParsedMessage::Windowed(update) =
-        parse(&delta(T_US, 7, json!([["90000", "0"], ["89999.5", "0.25"]]), json!([]))).unwrap()
-    else {
+    let ParsedMessage::Windowed(update) = parse(&delta(
+        T_US,
+        7,
+        json!([["90000", "0"], ["89999.5", "0.25"]]),
+        json!([]),
+    ))
+    .unwrap() else {
         panic!("not a delta")
     };
     assert_eq!(update.kind, WindowedKind::Delta);
-    assert_eq!((update.pair.as_str(), update.market_seq, update.global_seq), ("BTC-USD", 7, 70));
+    assert_eq!(
+        (update.pair.as_str(), update.market_seq, update.global_seq),
+        ("BTC-USD", 7, 70)
+    );
     assert_eq!(update.timestamp_ns, T_US * 1_000);
-    assert_eq!(update.bids[0], Level { price: 90_000.0, size: 0.0 });
-    assert_eq!(update.bids[1], Level { price: 89_999.5, size: 0.25 });
+    assert_eq!(
+        update.bids[0],
+        Level {
+            price: 90_000.0,
+            size: 0.0
+        }
+    );
+    assert_eq!(
+        update.bids[1],
+        Level {
+            price: 89_999.5,
+            size: 0.25
+        }
+    );
 
     for (kind, expected) in [
         ("channel_data", WindowedKind::PeriodicImage),
         ("subscribed", WindowedKind::SubscribeImage),
     ] {
-        let frame = book_frame(kind, "l2Orderbook", T_US, 7, json!([["90000", "1"]]), json!([]));
+        let frame = book_frame(
+            kind,
+            "l2Orderbook",
+            T_US,
+            7,
+            json!([["90000", "1"]]),
+            json!([]),
+        );
         let ParsedMessage::Windowed(image) = parse(&frame).unwrap() else {
             panic!("not an image")
         };
@@ -133,13 +159,24 @@ fn classifies_control_and_error_frames_and_rejects_malformed_ones() {
         json!({"type": "pong"}),
         json!({"type": "subscribed", "channel": "trades", "id": "BTC-USD", "contents": {}}),
         // Can predate the first delta, so it seeds nothing.
-        book_frame("subscribed", "l2OrderbookUpdates", T_US, 7, json!([]), json!([])),
+        book_frame(
+            "subscribed",
+            "l2OrderbookUpdates",
+            T_US,
+            7,
+            json!([]),
+            json!([]),
+        ),
         // An OFFLINE market.
         json!({"type": "subscribed", "channel": "l2Orderbook", "id": "BTC-USD", "contents": {}}),
         json!({"type": "degraded", "channel": "l2Orderbook", "id": "BTC-USD",
                "reason": "snapshot_stale", "retryAfterMs": 500}),
     ] {
-        assert_eq!(parse(&control).unwrap(), ParsedMessage::Control, "{control}");
+        assert_eq!(
+            parse(&control).unwrap(),
+            ParsedMessage::Control,
+            "{control}"
+        );
     }
     for message in [
         "Invalid market 'FOO-USD'",
@@ -149,7 +186,10 @@ fn classifies_control_and_error_frames_and_rejects_malformed_ones() {
         "an \"escaped\" message",
     ] {
         let error = json!({"type": "error", "message": message});
-        assert_eq!(parse(&error).unwrap(), ParsedMessage::Error(error.to_string()));
+        assert_eq!(
+            parse(&error).unwrap(),
+            ParsedMessage::Error(error.to_string())
+        );
     }
 
     let level = |price: &str, size: &str| json!([[price, size]]);
@@ -192,9 +232,7 @@ fn builds_subscribe_and_image_messages() {
 /// refused.
 #[test]
 fn a_refused_image_request_does_not_stop_the_recorder() {
-    let refused = |state: &str| {
-        json!({"type": "error", "message": format!("{state} subscribed to l2Orderbook:BTC-USD")})
-    };
+    let refused = |state: &str| json!({"type": "error", "message": format!("{state} subscribed to l2Orderbook:BTC-USD")});
     for (state, kind) in [
         ("Not", WindowedKind::ImagesStopped),
         ("Already", WindowedKind::ImagesStarted),
@@ -232,11 +270,19 @@ fn a_refused_image_request_does_not_stop_the_recorder() {
         ],
         |root| {
             let error = run_until_done(&runtime, run_from_env).expect_err("closed");
-            assert!(error.to_string().contains("closed by the venue"), "{error:#}");
+            assert!(
+                error.to_string().contains("closed by the venue"),
+                "{error:#}"
+            );
             assert_eq!(
                 reconnect_books(&root.join("market_data/arcus/perp/events/BTC-USD")),
                 // The helper prints no levels for an L2Update.
-                ["Snapshot [90000.0]", "L2Update []", "Snapshot []", "Snapshot [90003.0]"]
+                [
+                    "Snapshot [90000.0]",
+                    "L2Update []",
+                    "Snapshot []",
+                    "Snapshot [90003.0]"
+                ]
             );
         },
     );
@@ -261,15 +307,32 @@ fn end_to_end_seed_gap_recovery_and_live_replay_parity() {
     let batches = vec![
         vec![trade(vec![fill(t, 1, 990, "SELL", "90000", "0.1")])],
         // Predates delta 103, so 101 and 102 may be missing: holds.
-        vec![book_frame("subscribed", "l2Orderbook", t, 100, bids(), asks())],
+        vec![book_frame(
+            "subscribed",
+            "l2Orderbook",
+            t,
+            100,
+            bids(),
+            asks(),
+        )],
         vec![delta(t + 3_000, 103, json!([["90000", "1.75"]]), json!([]))],
         vec![image(t + 2_000, 102, bids(), asks())],
         vec![stopped()],
-        vec![delta(t + 4_000, 104, json!([["89999", "0"]]), json!([["90001", "0.8"]]))],
+        vec![delta(
+            t + 4_000,
+            104,
+            json!([["89999", "0"]]),
+            json!([["90001", "0.8"]]),
+        )],
         // 105 is missing: the book clears.
         vec![delta(t + 6_000, 106, json!([["90000", "9"]]), json!([]))],
         vec![delta(t + 7_000, 107, json!([]), json!([["90001", "1"]]))],
-        vec![image(t + 6_000, 106, json!([["90000", "9"]]), json!([["90001", "0.8"]]))],
+        vec![image(
+            t + 6_000,
+            106,
+            json!([["90000", "9"]]),
+            json!([["90001", "0.8"]]),
+        )],
         // One exchange event can send several deltas.
         vec![same_event],
         vec![
@@ -289,14 +352,20 @@ fn end_to_end_seed_gap_recovery_and_live_replay_parity() {
         ],
         |root| {
             let error = run_until_done(&runtime, run_from_env).expect_err("closed");
-            assert!(error.to_string().contains("closed by the venue"), "{error:#}");
+            assert!(
+                error.to_string().contains("closed by the venue"),
+                "{error:#}"
+            );
 
             let name = "ARCUS.BTCUSDGP";
             let market_data = root.join("market_data");
             let segments = segment_files(&market_data.join("arcus/perp/events/BTC-USD"));
             assert_eq!(segments.len(), 1);
             let definition: arcus::MarketDefinition = segment_definition(&segments[0]);
-            assert_eq!((definition.instrument.as_str(), definition.market.as_str()), (name, "BTC-USD"));
+            assert_eq!(
+                (definition.instrument.as_str(), definition.market.as_str()),
+                (name, "BTC-USD")
+            );
 
             // Rows: (type, source sequence, exchange-wide sequence).
             let rows: Vec<_> = archived_rows(&segments[0])
@@ -354,10 +423,12 @@ fn end_to_end_seed_gap_recovery_and_live_replay_parity() {
                 let side = |levels: &std::collections::VecDeque<monte_feed::FeedBookLevel>| -> Vec<(f64, f64)> {
                     levels.iter().map(|level| (level.price, level.quantity())).collect()
                 };
-                states.push(
-                    feed.is_valid()
-                        .then(|| (side(feed.buy_book().levels()), side(feed.sell_book().levels()))),
-                );
+                states.push(feed.is_valid().then(|| {
+                    (
+                        side(feed.buy_book().levels()),
+                        side(feed.sell_book().levels()),
+                    )
+                }));
             }
             let seeded = (
                 vec![(90_000.0, 1.75), (89_999.0, 2.0)],
@@ -369,7 +440,10 @@ fn end_to_end_seed_gap_recovery_and_live_replay_parity() {
                 [
                     None,
                     Some(seeded),
-                    Some((vec![(90_000.0, 1.75)], vec![(90_001.0, 0.8), (90_002.0, 3.0)])),
+                    Some((
+                        vec![(90_000.0, 1.75)],
+                        vec![(90_001.0, 0.8), (90_002.0, 3.0)]
+                    )),
                     None,
                     recovered(9.0),
                     recovered(2.5),
@@ -433,28 +507,43 @@ fn a_refresh_counts_the_markets_already_subscribed() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let rest = runtime.block_on(serve_json(|_, _| (200, listed())));
     let env = [("ARCUS_REST_URL", Some(rest.as_str()))];
-    with_recorder_env("arcus_refresh", &[json!({"market": "BTC-USD"})], &env, |_| {
-        let schema = Box::leak(Box::new(apache_avro::Schema::parse_str(Arcus::AVRO_SCHEMA).unwrap()));
-        let initial = runtime.block_on(config()).unwrap();
-        let mut app = CategoryApp::<Arcus>::from_config(initial.clone(), schema).unwrap().remove(0);
-        let mut refresh = |pairs: std::ops::Range<usize>| {
-            let mut updated = initial.clone();
-            updated.markets = pairs
-                .map(|n| MarketConfig { pair: format!("M{n}-USD"), ..initial.markets[0].clone() })
-                .collect();
-            let mut sent = Vec::new();
-            let sink = futures_util::sink::unfold(&mut sent, |sent: &mut Vec<_>, message| async {
-                sent.push(message);
-                Ok::<_, tokio_tungstenite::tungstenite::Error>(sent)
-            });
-            runtime.block_on(app.refresh_config(&mut Box::pin(sink), updated)).unwrap();
-            sent.len()
-        };
-        // Beside BTC, 32 more fill the connection: three subscriptions each
-        // while their books seed.
-        assert_eq!(refresh(0..32), 96);
-        assert_eq!(refresh(1..33), 0, "one replaced market would make 34");
-    });
+    with_recorder_env(
+        "arcus_refresh",
+        &[json!({"market": "BTC-USD"})],
+        &env,
+        |_| {
+            let schema = Box::leak(Box::new(
+                apache_avro::Schema::parse_str(Arcus::AVRO_SCHEMA).unwrap(),
+            ));
+            let initial = runtime.block_on(config()).unwrap();
+            let mut app = CategoryApp::<Arcus>::from_config(initial.clone(), schema)
+                .unwrap()
+                .remove(0);
+            let mut refresh = |pairs: std::ops::Range<usize>| {
+                let mut updated = initial.clone();
+                updated.markets = pairs
+                    .map(|n| MarketConfig {
+                        pair: format!("M{n}-USD"),
+                        ..initial.markets[0].clone()
+                    })
+                    .collect();
+                let mut sent = Vec::new();
+                let sink =
+                    futures_util::sink::unfold(&mut sent, |sent: &mut Vec<_>, message| async {
+                        sent.push(message);
+                        Ok::<_, tokio_tungstenite::tungstenite::Error>(sent)
+                    });
+                runtime
+                    .block_on(app.refresh_config(&mut Box::pin(sink), updated))
+                    .unwrap();
+                sent.len()
+            };
+            // Beside BTC, 32 more fill the connection: three subscriptions each
+            // while their books seed.
+            assert_eq!(refresh(0..32), 96);
+            assert_eq!(refresh(1..33), 0, "one replaced market would make 34");
+        },
+    );
 }
 
 /// A recorder started during a halt waits for the market, and seeds its book
@@ -466,9 +555,7 @@ fn a_halted_market_seeds_when_it_reopens() {
     halted["markets"][0]["status"] = json!("OFFLINE");
     let rest = runtime.block_on(serve_json(move |_, _| (200, halted.clone())));
     let t = chrono::Utc::now().timestamp_micros();
-    let empty = |channel: &str| {
-        json!({"type": "subscribed", "channel": channel, "id": "BTC-USD", "contents": {}})
-    };
+    let empty = |channel: &str| json!({"type": "subscribed", "channel": channel, "id": "BTC-USD", "contents": {}});
     let connection = frames([
         empty("l2OrderbookUpdates"),
         empty("trades"),
@@ -521,7 +608,10 @@ fn consecutive_gaps_stop_the_recorder() {
         ],
         |_| {
             let error = run_until_done(&runtime, run_from_env).expect_err("gap limit");
-            assert!(error.to_string().contains("3 consecutive sequence gaps"), "{error:#}");
+            assert!(
+                error.to_string().contains("3 consecutive sequence gaps"),
+                "{error:#}"
+            );
         },
     );
 }
@@ -561,7 +651,11 @@ fn a_rate_limit_error_reconnects_after_a_wait() {
         |root| {
             let started = std::time::Instant::now();
             let result = run_until_done(&runtime, run_from_env);
-            assert!(started.elapsed() >= Duration::from_millis(500), "{:?}", started.elapsed());
+            assert!(
+                started.elapsed() >= Duration::from_millis(500),
+                "{:?}",
+                started.elapsed()
+            );
             assert_gave_up(result, &socket, 1, "Arcus websocket");
             assert_eq!(
                 reconnect_books(&root.join("market_data/arcus/perp/events/BTC-USD")),
@@ -583,36 +677,52 @@ fn messages_stay_within_the_rate_limit() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let rest = runtime.block_on(serve_json(|_, _| (200, listed())));
     let env = [("ARCUS_REST_URL", Some(rest.as_str()))];
-    with_recorder_env("arcus_budget", &[json!({"market": "BTC-USD"})], &env, |_| {
-        let schema = Box::leak(Box::new(apache_avro::Schema::parse_str(Arcus::AVRO_SCHEMA).unwrap()));
-        let initial = runtime.block_on(config()).unwrap();
-        let mut app = CategoryApp::<Arcus>::from_config(initial, schema).unwrap().remove(0);
-        runtime.block_on(async {
-            let send = async |app: &mut CategoryApp<Arcus>| {
-                let mut sent = Vec::new();
-                let sink = futures_util::sink::unfold(&mut sent, |sent: &mut Vec<_>, message| async {
-                    sent.push(message);
-                    Ok::<_, tokio_tungstenite::tungstenite::Error>(sent)
-                });
-                app.resubscribe_lost_books(&mut Box::pin(sink)).await.unwrap();
-                sent.len()
-            };
-            app.request_images((0..MESSAGES_PER_MINUTE + 5).map(|n| (format!("M{n}-USD"), true)));
-            assert_eq!(send(&mut app).await, MESSAGES_PER_MINUTE);
-            assert_eq!(send(&mut app).await, 0);
-            let error = app.connect().await.map(|_| ()).unwrap_err();
-            assert!(error.is::<RateLimited>(), "{error:#}");
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            assert_eq!(send(&mut app).await, 5);
-            assert_eq!(send(&mut app).await, 0);
-        });
-    });
+    with_recorder_env(
+        "arcus_budget",
+        &[json!({"market": "BTC-USD"})],
+        &env,
+        |_| {
+            let schema = Box::leak(Box::new(
+                apache_avro::Schema::parse_str(Arcus::AVRO_SCHEMA).unwrap(),
+            ));
+            let initial = runtime.block_on(config()).unwrap();
+            let mut app = CategoryApp::<Arcus>::from_config(initial, schema)
+                .unwrap()
+                .remove(0);
+            runtime.block_on(async {
+                let send = async |app: &mut CategoryApp<Arcus>| {
+                    let mut sent = Vec::new();
+                    let sink =
+                        futures_util::sink::unfold(&mut sent, |sent: &mut Vec<_>, message| async {
+                            sent.push(message);
+                            Ok::<_, tokio_tungstenite::tungstenite::Error>(sent)
+                        });
+                    app.resubscribe_lost_books(&mut Box::pin(sink))
+                        .await
+                        .unwrap();
+                    sent.len()
+                };
+                app.request_images(
+                    (0..MESSAGES_PER_MINUTE + 5).map(|n| (format!("M{n}-USD"), true)),
+                );
+                assert_eq!(send(&mut app).await, MESSAGES_PER_MINUTE);
+                assert_eq!(send(&mut app).await, 0);
+                let error = app.connect().await.map(|_| ()).unwrap_err();
+                assert!(error.is::<RateLimited>(), "{error:#}");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                assert_eq!(send(&mut app).await, 5);
+                assert_eq!(send(&mut app).await, 0);
+            });
+        },
+    );
 }
 
 #[test]
 fn refuses_more_markets_than_one_connection_can_subscribe() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let ids: Vec<_> = (0..=MAX_MARKETS).map(|i| json!({"market": format!("M{i}-USD")})).collect();
+    let ids: Vec<_> = (0..=MAX_MARKETS)
+        .map(|i| json!({"market": format!("M{i}-USD")}))
+        .collect();
     with_recorder_env("arcus_too_many", &ids, &[], |_| {
         let error = run_until_done(&runtime, run_from_env).expect_err("too many");
         assert!(error.to_string().contains("33 markets"), "{error:#}");

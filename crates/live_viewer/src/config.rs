@@ -1,5 +1,5 @@
-use monte_market_data::nats_auth::redact_nats_url;
 use anyhow::{Context, Result, anyhow, bail};
+use monte_market_data::nats_auth::redact_nats_url;
 use std::env;
 use std::net::{SocketAddr, ToSocketAddrs};
 
@@ -77,8 +77,7 @@ impl ViewerConfig {
         args: impl IntoIterator<Item = String>,
     ) -> Result<Self> {
         let mut config = Self {
-            bind_addr: lookup("LIVE_VIEWER_BIND")
-                .unwrap_or_else(|| DEFAULT_BIND_ADDR.to_owned()),
+            bind_addr: lookup("LIVE_VIEWER_BIND").unwrap_or_else(|| DEFAULT_BIND_ADDR.to_owned()),
             nats_label: lookup("NATS_URL")
                 .or_else(|| lookup("NATS_ADDR"))
                 .unwrap_or_else(|| DEFAULT_NATS_ADDR.to_owned()),
@@ -154,8 +153,10 @@ impl ViewerConfig {
                     config.read_only = true;
                 }
                 "--control-token" => {
-                    config.control_token =
-                        Some(parse_control_token(&next_arg(&mut args, "--control-token")?)?);
+                    config.control_token = Some(parse_control_token(&next_arg(
+                        &mut args,
+                        "--control-token",
+                    )?)?);
                 }
                 "--default-query" => {
                     config.default_query =

@@ -153,7 +153,9 @@ impl BinanceOrders {
         let internal_order_id = match self.in_flight_modify_child(&internal_order_id) {
             Some(child_id) if self.shows_modify_applied(&internal_order_id, &update) => {
                 let oid = (update.order_id > 0).then_some(update.order_id);
-                let orig_qty = update.orig_qty.and_then(|q| self.units.qty_from_str(q).ok());
+                let orig_qty = update
+                    .orig_qty
+                    .and_then(|q| self.units.qty_from_str(q).ok());
                 events.extend(self.transfer_modified_order(
                     &internal_order_id,
                     &child_id,
@@ -170,7 +172,8 @@ impl BinanceOrders {
         };
 
         if update.order_id > 0 {
-            self.by_oid.insert(update.order_id, internal_order_id.clone());
+            self.by_oid
+                .insert(update.order_id, internal_order_id.clone());
             if let Some(order) = self.orders.get_mut(&internal_order_id) {
                 order.order_id = Some(update.order_id);
             }

@@ -32,9 +32,9 @@ use crate::worker::{
     COMMAND_CAPACITY, Stamp, UntimedRequests, WorkerCommand, WorkerOutput, WorkerVenue,
     now_timestamp_ns,
 };
+use futures_util::{SinkExt, StreamExt};
 use monte_core::{ActionLifecycleTimestamps, InstrumentId, InternalOrderId, Timestamp};
 use monte_execution::{ExecutionError, RejectReason};
-use futures_util::{SinkExt, StreamExt};
 pub(crate) use rest::Rest;
 use rest::{RestCancelOutcome, RestCreateOutcome, RestError};
 use serde_json::{Value, json};
@@ -80,8 +80,8 @@ pub struct CoinbaseLiveConfig {
 pub fn connect_coinbase_live_venue(
     config: CoinbaseLiveConfig,
 ) -> Result<WorkerVenue, ExecutionError> {
-    let signer =
-        CoinbaseSigner::new(&config.api_key_name, &config.private_key).map_err(ExecutionError::new)?;
+    let signer = CoinbaseSigner::new(&config.api_key_name, &config.private_key)
+        .map_err(ExecutionError::new)?;
     spawn_live_venue_with(config, signer, RecoveryLimits::default())
 }
 
@@ -529,10 +529,8 @@ impl Session {
         // Batch queued cancels into one `batch_cancel` call (chunks of 50).
         for chunk in cancels.chunks(50) {
             let chunk_vec = chunk.to_vec();
-            let order_ids: Vec<String> = chunk_vec
-                .iter()
-                .map(|c| c.venue_order_id.clone())
-                .collect();
+            let order_ids: Vec<String> =
+                chunk_vec.iter().map(|c| c.venue_order_id.clone()).collect();
             let rest = self.rest.clone();
             in_flight.spawn(async move {
                 let result = rest.batch_cancel(&order_ids).await;
@@ -586,12 +584,7 @@ impl Session {
                     message,
                     send_start_ts,
                 }) => {
-                    untimed.sent(
-                        &self.output,
-                        [&internal_order_id],
-                        send_start_ts,
-                        None,
-                    );
+                    untimed.sent(&self.output, [&internal_order_id], send_start_ts, None);
                     let events = self.orders.apply_create_reply(
                         &internal_order_id,
                         CreateOrderReply::Rejected {
@@ -619,12 +612,7 @@ impl Session {
                     message,
                     send_start_ts,
                 }) => {
-                    untimed.sent(
-                        &self.output,
-                        [&internal_order_id],
-                        send_start_ts,
-                        None,
-                    );
+                    untimed.sent(&self.output, [&internal_order_id], send_start_ts, None);
                     Some(disconnected(message))
                 }
             },
@@ -633,13 +621,9 @@ impl Session {
                     cancels.iter().map(|c| &c.internal_order_id).collect();
                 match result {
                     Ok(outcome) => {
-                        untimed.sent(
-                            &self.output,
-                            ids,
-                            outcome.send_start_ts,
-                            None,
-                        );
-                        let mut seen = std::collections::HashSet::with_capacity(outcome.results.len());
+                        untimed.sent(&self.output, ids, outcome.send_start_ts, None);
+                        let mut seen =
+                            std::collections::HashSet::with_capacity(outcome.results.len());
                         for item in &outcome.results {
                             seen.insert(item.order_id.as_str());
                             if let Some(event) = self.orders.apply_cancel_result(item, now) {
@@ -731,8 +715,8 @@ impl Session {
             return None;
         }
         let now = now_timestamp_ns();
-        let stamp = parse_rfc3339_ns(msg["timestamp"].as_str())
-            .map_or(Stamp::Local(now), Stamp::Venue);
+        let stamp =
+            parse_rfc3339_ns(msg["timestamp"].as_str()).map_or(Stamp::Local(now), Stamp::Venue);
         let events = msg["events"].as_array()?;
         for event in events {
             let Some(orders) = event["orders"].as_array() else {

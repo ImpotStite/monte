@@ -20,7 +20,10 @@ pub(crate) struct TravixTradeExtra {
 
 impl TradeExtra for TravixTradeExtra {
     fn avro_fields(self) -> Vec<(String, Value)> {
-        vec![("takerIsLong".to_string(), Value::Boolean(self.taker_is_long))]
+        vec![(
+            "takerIsLong".to_string(),
+            Value::Boolean(self.taker_is_long),
+        )]
     }
 }
 
@@ -101,9 +104,18 @@ pub(crate) fn encode_avro_event(
     Value::Record(vec![
         ("eventType".to_string(), event_type),
         ("sequenceNumber".to_string(), Value::Long(sequence_number)),
-        ("sourceSequence".to_string(), optional_long_value(source_sequence)),
-        ("bookEpoch".to_string(), optional_value(book_epoch.map(Value::String))),
-        ("checksum".to_string(), optional_value(checksum.map(Value::String))),
+        (
+            "sourceSequence".to_string(),
+            optional_long_value(source_sequence),
+        ),
+        (
+            "bookEpoch".to_string(),
+            optional_value(book_epoch.map(Value::String)),
+        ),
+        (
+            "checksum".to_string(),
+            optional_value(checksum.map(Value::String)),
+        ),
         ("timestampNs".to_string(), Value::Long(timestamp_ns)),
         (
             "receivedTimestampNs".to_string(),

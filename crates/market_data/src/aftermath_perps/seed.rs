@@ -52,7 +52,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use monte_core::Side;
-use monte_venues::sui::chain::objects::{FieldName, ObjectError, ObjectId, ObjectReader, PinnedObject};
+use monte_venues::sui::chain::objects::{
+    FieldName, ObjectError, ObjectId, ObjectReader, PinnedObject,
+};
 
 use super::book::PerpsBook;
 use super::events::{MarketId, order_counter, order_price_raw, order_side};

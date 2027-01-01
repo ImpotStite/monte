@@ -212,11 +212,31 @@ fn replay_never_starts_from_a_book_not_yet_received() {
         let received = received_ms.map(|ms| base + ms * MS);
         let before = base - MINUTE;
         // Kuru replay reads events from a while before its snapshot.
-        write("incremental", created(before - 1_000 * MS, 900, 1), None, before - MINUTE);
-        write("incremental", created(base - 1_000 * MS, 1_010, 2), received, before);
-        write("incremental", created(base + 10_000 * MS, 1_020, 3), None, base);
+        write(
+            "incremental",
+            created(before - 1_000 * MS, 900, 1),
+            None,
+            before - MINUTE,
+        );
+        write(
+            "incremental",
+            created(base - 1_000 * MS, 1_010, 2),
+            received,
+            before,
+        );
+        write(
+            "incremental",
+            created(base + 10_000 * MS, 1_020, 3),
+            None,
+            base,
+        );
         if earlier {
-            write("snapshot", snapshot(before, 1_000, &[1]), received.map(|_| before), before);
+            write(
+                "snapshot",
+                snapshot(before, 1_000, &[1]),
+                received.map(|_| before),
+                before,
+            );
         }
         write("snapshot", snapshot(base, 1_010, &[1, 2]), received, base);
 

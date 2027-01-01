@@ -95,7 +95,9 @@ pub(crate) fn decode_int24(bytes: &[u8]) -> Option<i32> {
     if bytes[..29].iter().any(|&b| b != sign_byte) {
         return None;
     }
-    Some(i32::from_be_bytes([sign_byte, bytes[29], bytes[30], bytes[31]]))
+    Some(i32::from_be_bytes([
+        sign_byte, bytes[29], bytes[30], bytes[31],
+    ]))
 }
 
 /// The definition of the pool at `pool_address` on chain `chain_id`, which
@@ -118,10 +120,18 @@ pub fn resolve(
             chain.factory
         ));
     }
-    let token0 = parse_contract_address(&chain.token0.address)
-        .map_err(|error| format!("UNIV3 pool {pool} token0 {:?}: {error}", chain.token0.address))?;
-    let token1 = parse_contract_address(&chain.token1.address)
-        .map_err(|error| format!("UNIV3 pool {pool} token1 {:?}: {error}", chain.token1.address))?;
+    let token0 = parse_contract_address(&chain.token0.address).map_err(|error| {
+        format!(
+            "UNIV3 pool {pool} token0 {:?}: {error}",
+            chain.token0.address
+        )
+    })?;
+    let token1 = parse_contract_address(&chain.token1.address).map_err(|error| {
+        format!(
+            "UNIV3 pool {pool} token1 {:?}: {error}",
+            chain.token1.address
+        )
+    })?;
     if token0 == token1 {
         return Err(format!(
             "UNIV3 pool {pool} has identical token0 and token1 {}",
@@ -134,13 +144,7 @@ pub fn resolve(
             chain.fee, chain.tick_spacing
         ));
     }
-    let name = orient_pair(
-        VENUE,
-        chain_id,
-        &chain.token0,
-        &chain.token1,
-        chain.fee,
-    )?;
+    let name = orient_pair(VENUE, chain_id, &chain.token0, &chain.token1, chain.fee)?;
     Ok(MarketDefinition {
         schema_version: DEFINITION_SCHEMA_VERSION,
         instrument: name.instrument,

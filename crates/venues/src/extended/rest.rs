@@ -2,10 +2,13 @@
 
 use super::budget::RequestBudget;
 use super::orders::{WsOrder, WsTrade, map_rest_error};
-use monte_execution::RejectReason;
 use super::signing::{MAINNET_DOMAIN, StarknetDomain, TESTNET_DOMAIN};
-use super::{DEFAULT_REST_URL, DEFAULT_WS_URL, MarketInfo, MarketsResponse, TESTNET_REST_URL, TESTNET_WS_URL, USER_AGENT};
+use super::{
+    DEFAULT_REST_URL, DEFAULT_WS_URL, MarketInfo, MarketsResponse, TESTNET_REST_URL,
+    TESTNET_WS_URL, USER_AGENT,
+};
 use crate::wallet_balances::WalletBalance;
+use monte_execution::RejectReason;
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -81,7 +84,10 @@ impl RestClient {
         format!("{}{}", self.base_url, path)
     }
 
-    pub(super) async fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+    pub(super) async fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, String> {
         let url = self.url(path);
         let resp = self
             .request(Method::GET, &url)
@@ -107,7 +113,10 @@ impl RestClient {
         body: &Value,
     ) -> impl Future<Output = Result<(u16, String), String>> + Send + use<> {
         let url = self.url(path);
-        send_raw(self.request(Method::POST, &url).json(body), format!("POST {url}"))
+        send_raw(
+            self.request(Method::POST, &url).json(body),
+            format!("POST {url}"),
+        )
     }
 
     /// Counted when called, like [`Self::post_raw`].
@@ -143,7 +152,10 @@ impl RestClient {
             .get_json(&format!("/api/v1/info/markets?market={market_name}"))
             .await?;
         if parsed.status != "OK" {
-            return Err(format!("Extended markets returned status {}", parsed.status));
+            return Err(format!(
+                "Extended markets returned status {}",
+                parsed.status
+            ));
         }
         parsed
             .data
@@ -169,7 +181,10 @@ impl RestClient {
         Ok(("0.00000".to_owned(), "0.00055".to_owned()))
     }
 
-    pub(super) async fn fetch_open_orders(&self, market: Option<&str>) -> Result<Vec<WsOrder>, String> {
+    pub(super) async fn fetch_open_orders(
+        &self,
+        market: Option<&str>,
+    ) -> Result<Vec<WsOrder>, String> {
         let path = match market {
             Some(m) => format!("/api/v1/user/orders?market={m}"),
             None => "/api/v1/user/orders".to_owned(),
@@ -220,7 +235,10 @@ impl RestClient {
 
     pub(super) async fn mass_cancel_market(&self, market: &str) -> Result<(), String> {
         let (status, text) = self
-            .post_raw("/api/v1/user/order/massCancel", &json!({ "markets": [market] }))
+            .post_raw(
+                "/api/v1/user/order/massCancel",
+                &json!({ "markets": [market] }),
+            )
             .await?;
         if !(200..300).contains(&status) {
             return Err(format!("massCancel HTTP {status}: {text}"));
@@ -246,11 +264,11 @@ impl RestClient {
     }
 }
 
-async fn send_raw(
-    request: reqwest::RequestBuilder,
-    what: String,
-) -> Result<(u16, String), String> {
-    let resp = request.send().await.map_err(|err| format!("{what}: {err}"))?;
+async fn send_raw(request: reqwest::RequestBuilder, what: String) -> Result<(u16, String), String> {
+    let resp = request
+        .send()
+        .await
+        .map_err(|err| format!("{what}: {err}"))?;
     let status = resp.status().as_u16();
     let text = resp
         .text()
@@ -340,7 +358,6 @@ pub(super) struct PlaceOrderData {
     pub(super) id: u64,
 }
 
-
 /// Read Extended collateral wallet balance (excluding unrealized PnL) and optional perp position.
 pub fn fetch_extended_balance_blocking(
     rest_url: &str,
@@ -364,10 +381,7 @@ pub fn fetch_extended_balance_blocking(
     let wallet_balance = if bal_resp.status().as_u16() == 404 {
         0.0
     } else if !bal_resp.status().is_success() {
-        return Err(format!(
-            "GET {bal_url} returned HTTP {}",
-            bal_resp.status()
-        ));
+        return Err(format!("GET {bal_url} returned HTTP {}", bal_resp.status()));
     } else {
         #[derive(Deserialize)]
         struct BalData {
@@ -390,10 +404,7 @@ pub fn fetch_extended_balance_blocking(
             .send()
             .map_err(|err| format!("GET {pos_url}: {err}"))?;
         if !pos_resp.status().is_success() {
-            return Err(format!(
-                "GET {pos_url} returned HTTP {}",
-                pos_resp.status()
-            ));
+            return Err(format!("GET {pos_url} returned HTTP {}", pos_resp.status()));
         }
         let body = pos_resp.text().map_err(|e| e.to_string())?;
         let env: ApiEnvelope<Vec<PositionRow>> =
@@ -433,7 +444,10 @@ pub fn fetch_extended_spot_balance_blocking(
         .timeout(HTTP_TIMEOUT)
         .build()
         .map_err(|err| format!("build Extended blocking HTTP client: {err}"))?;
-    let url = format!("{}/api/v1/user/spot/balances", rest_url.trim_end_matches('/'));
+    let url = format!(
+        "{}/api/v1/user/spot/balances",
+        rest_url.trim_end_matches('/')
+    );
     let resp = client
         .get(&url)
         .header("X-Api-Key", api_key)
@@ -545,7 +559,6 @@ pub(super) fn select_max_fee_rate(maker: &str, taker: &str) -> Result<String, St
     }
 }
 
-
 pub(super) fn parse_rest_reject(
     http_status: u16,
     body: &str,
@@ -562,11 +575,22 @@ pub(super) fn parse_rest_reject(
             .as_ref()
             .map(|e| e.message.as_str())
             .unwrap_or(body);
-        return Some(map_rest_error(http_status, code, msg, is_replace, is_cancel));
+        return Some(map_rest_error(
+            http_status,
+            code,
+            msg,
+            is_replace,
+            is_cancel,
+        ));
     }
     if (200..300).contains(&http_status) {
         return None;
     }
-    Some(map_rest_error(http_status, None, body, is_replace, is_cancel))
+    Some(map_rest_error(
+        http_status,
+        None,
+        body,
+        is_replace,
+        is_cancel,
+    ))
 }
-

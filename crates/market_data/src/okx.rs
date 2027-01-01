@@ -6,24 +6,24 @@ use crate::live_publish::{
 };
 use crate::okx_book_merger::{IncrementalBookSeq, MergeOutcome, OkxBookMerger, SeqCheck};
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
-use crate::recorder_output;
 use crate::recorder_common::{
-    AvroCodecChoice, WsLevel, env_var_any, initial_lookback_env,
-    market_data_root_env, now_timestamp_ns, optional_bool_value, optional_long_value,
-    parse_decimal_f64, parse_segment_duration_env, raw_field, raw_str, rest_client,
-    run_seconds_env, timestamp_ms_to_ns,
+    AvroCodecChoice, WsLevel, env_var_any, initial_lookback_env, market_data_root_env,
+    now_timestamp_ns, optional_bool_value, optional_long_value, parse_decimal_f64,
+    parse_segment_duration_env, raw_field, raw_str, rest_client, run_seconds_env,
+    timestamp_ms_to_ns,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{
     ConnectionHealth, DEFAULT_SILENCE_LIMIT, Handled, ReadyFrames, ReceiveClock, RecorderWebSocket,
     Session, bail_lost, connect_websocket, record_connections, skip_interval,
 };
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
-use monte_core::Side;
-use monte_venues::okx;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use apache_avro::{Codec, Schema, types::Value};
 use dotenvy::dotenv;
 use futures_util::{Sink, SinkExt, Stream, StreamExt, future::try_join_all};
+use monte_core::Side;
+use monte_venues::okx;
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json, value::RawValue};
 use std::{collections::HashMap, path::PathBuf};
@@ -792,7 +792,10 @@ impl CategoryApp {
                         "snapshot" => {
                             self.resubscribe_books.retain(|id| id != &inst_id);
                             seq.on_snapshot(source_sequence);
-                            (payload_from_ws_book(book, Some("snapshot"))?, source_sequence)
+                            (
+                                payload_from_ws_book(book, Some("snapshot"))?,
+                                source_sequence,
+                            )
                         }
                         "update" => match seq.on_update(source_sequence, prev_sequence) {
                             SeqCheck::Ok => {
@@ -952,9 +955,9 @@ where
                     }
                 }
                 Message::Ping(payload) => {
-                    ws.send(Message::Pong(payload))
-                        .await
-                        .with_context(|| format!("failed to send {venue_label} pong during login"))?;
+                    ws.send(Message::Pong(payload)).await.with_context(|| {
+                        format!("failed to send {venue_label} pong during login")
+                    })?;
                 }
                 Message::Close(frame) => {
                     bail_lost!("{venue_label} websocket closed before login completed: {frame:?}");
@@ -987,10 +990,14 @@ fn parse_login_reply(text: &str, venue_label: &str) -> Result<Option<Result<()>>
             if reply["code"].as_str() == Some("0") {
                 Ok(Some(Ok(())))
             } else {
-                Ok(Some(Err(anyhow!("{venue_label} websocket login failed: {text}"))))
+                Ok(Some(Err(anyhow!(
+                    "{venue_label} websocket login failed: {text}"
+                ))))
             }
         }
-        Some("error") => Ok(Some(Err(anyhow!("{venue_label} websocket login failed: {text}")))),
+        Some("error") => Ok(Some(Err(anyhow!(
+            "{venue_label} websocket login failed: {text}"
+        )))),
         _ => Ok(Some(Err(anyhow!(
             "unexpected {venue_label} message during login: {text}"
         )))),
@@ -1256,9 +1263,15 @@ fn parse_book_channel(value: &str) -> Result<String> {
 }
 
 fn book_channel_name(channel: &str) -> Option<&'static str> {
-    ["books", "books5", "bbo-tbt", "books50-l2-tbt", "books-l2-tbt"]
-        .into_iter()
-        .find(|name| *name == channel)
+    [
+        "books",
+        "books5",
+        "bbo-tbt",
+        "books50-l2-tbt",
+        "books-l2-tbt",
+    ]
+    .into_iter()
+    .find(|name| *name == channel)
 }
 
 fn is_book_channel(channel: &str) -> bool {
@@ -1325,7 +1338,9 @@ impl OkxEvent {
             (
                 "sourceChannel".to_string(),
                 crate::recorder_common::optional_string_value(
-                    self.source.and_then(|s| s.source_channel).map(str::to_owned),
+                    self.source
+                        .and_then(|s| s.source_channel)
+                        .map(str::to_owned),
                 ),
             ),
             ("timestampNs".to_string(), Value::Long(self.timestamp_ns)),
@@ -1789,9 +1804,12 @@ mod tests {
     fn parse_login_reply_handles_all_frame_types() {
         assert!(parse_login_reply("pong", "OKX spot").unwrap().is_none());
         assert!(
-            parse_login_reply(r#"{"event":"notice","code":"64008","msg":"upgrade"}"#, "OKX spot")
-                .unwrap()
-                .is_none()
+            parse_login_reply(
+                r#"{"event":"notice","code":"64008","msg":"upgrade"}"#,
+                "OKX spot"
+            )
+            .unwrap()
+            .is_none()
         );
         assert!(
             parse_login_reply(r#"{"event":"login","code":"0","msg":""}"#, "OKX spot")

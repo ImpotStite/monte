@@ -7,13 +7,13 @@ use super::events::{DatabentoEvent, DatabentoPayload};
 use super::mbo::{MboBookState, MboRecord, SNAPSHOT_INTERVAL_NS};
 use super::{dbn_book_schema, snapshot_writer_spec, writer_spec};
 use crate::rotating_writer::RotatingAvroWriter;
-use monte_core::InstrumentId;
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::Schema as AvroSchema;
 use databento::dbn::{
     Cmbp1Msg, MboMsg, Mbp1Msg, Mbp10Msg, SType, Schema as DbnSchema, TradeMsg,
     decode::{DbnDecoder, DecodeRecord},
 };
+use monte_core::InstrumentId;
 use std::io::Cursor;
 
 /// 20:30 `America/New_York` (`01:30 UTC` in EST, `00:30 UTC` in EDT): inside
@@ -33,11 +33,7 @@ pub(super) fn default_mbo_seed_start_ns(write_start_ns: i64) -> i64 {
     if write_start_ns >= seed_today {
         seed_today.max(0)
     } else {
-        date_et
-            .pred_opt()
-            .map(eastern_2030_ns)
-            .unwrap_or(0)
-            .max(0)
+        date_et.pred_opt().map(eastern_2030_ns).unwrap_or(0).max(0)
     }
 }
 
@@ -132,9 +128,8 @@ impl BackfillApp {
             .snapshot_schema
             .ok_or_else(|| anyhow!("missing MBO snapshot schema"))?;
         let dataset_root = self.config.data_dir.join(&self.config.namespace_dir);
-        let instrument = InstrumentId::from(
-            format!("{}.{}", market.dataset.venue, market.symbol).as_str(),
-        );
+        let instrument =
+            InstrumentId::from(format!("{}.{}", market.dataset.venue, market.symbol).as_str());
         let mut book = MboBookState::default();
         // Starting from the most recent 20:30 America/New_York pause window (or
         // an explicit DATABENTO_MBO_SEED_START_NS pointing at an empty book)
@@ -220,7 +215,11 @@ impl BackfillApp {
                 self.config.write_start_ns,
                 book.to_snapshot_avro(self.config.write_start_ns, -1, &market.raw_symbol),
             )?;
-            Some(self.config.write_start_ns.saturating_add(SNAPSHOT_INTERVAL_NS))
+            Some(
+                self.config
+                    .write_start_ns
+                    .saturating_add(SNAPSHOT_INTERVAL_NS),
+            )
         } else {
             None
         };

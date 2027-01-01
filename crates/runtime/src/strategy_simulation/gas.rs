@@ -7,10 +7,10 @@
 //! PnL mark of `mark_instrument`, as the PnL values an open position.
 
 use super::summary::SimulationSummary;
+use anyhow::{Context, Result, bail};
 use monte_core::InstrumentId;
 use monte_simulator::{GasLimits, SimulatedGas};
 use monte_venues::kuru::{plan_calls, v2::Kuru2Gas};
-use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

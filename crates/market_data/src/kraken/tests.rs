@@ -335,7 +335,9 @@ fn a_crossed_diff_is_never_published_optimistically() {
         let mut app = test_app(&root);
         let snapshot = MESSAGES
             .lines()
-            .find(|line| line.contains("\"channel\":\"book\"") && line.contains("\"type\":\"snapshot\""))
+            .find(|line| {
+                line.contains("\"channel\":\"book\"") && line.contains("\"type\":\"snapshot\"")
+            })
             .unwrap();
         app.handle_text(snapshot, now_timestamp_ns().unwrap())
             .unwrap();
@@ -755,8 +757,7 @@ fn kraken_futures_socket_close_finalizes_a_replayable_segment() {
             let err = runtime.block_on(run_futures_from_env()).unwrap_err();
             assert!(err.to_string().contains("closed by the venue"), "{err:#}");
             let data = root.join("market_data");
-            let files =
-                crate::test_env::segment_files(&data.join("kraken/events/PF_XBTUSD"));
+            let files = crate::test_env::segment_files(&data.join("kraken/events/PF_XBTUSD"));
             assert_eq!(files.len(), 1);
             let definition: monte_venues::kraken::MarketDefinition =
                 crate::test_env::segment_definition(&files[0]);
@@ -851,12 +852,7 @@ fn kraken_futures_verifies_before_publishing_and_batches_one_read() {
         let batch = &app.markets[pair].live;
         let (event, received) = batch.pending_timestamps().unwrap();
         let meta = crate::live_publish::LiveEnvelopeMeta::new(
-            "KRAKEN",
-            "USDCUSDP",
-            1,
-            "test",
-            event,
-            received,
+            "KRAKEN", "USDCUSDP", 1, "test", event, received,
         );
         let wire =
             crate::live_publish::encode_envelope(meta, batch.pending_updates().unwrap().to_vec());

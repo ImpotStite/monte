@@ -1,5 +1,5 @@
-use monte_feed::Feed;
 use anyhow::{Result, bail};
+use monte_feed::Feed;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EventTypeFilter {

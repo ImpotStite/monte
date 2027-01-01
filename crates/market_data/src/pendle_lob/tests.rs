@@ -740,7 +740,10 @@ fn onchain_order_filled_v2_streams_live_and_replays_matching_nats_byte_for_byte(
     let ws_url = runtime.block_on(serve_fake_socketio(HashMap::from([(
         socket_room(143, SUSDE_MARKET, 3),
         RoomScript {
-            frames: vec![susde_frame("994500000000000000000", "1988200000000000000000")],
+            frames: vec![susde_frame(
+                "994500000000000000000",
+                "1988200000000000000000",
+            )],
             close_after: false,
         },
     )])));
@@ -986,7 +989,10 @@ fn fill_watcher_fails_closed_on_chain_id_mismatch() {
     let ws_url = runtime.block_on(serve_fake_socketio(HashMap::from([(
         socket_room(143, SUSDE_MARKET, 3),
         RoomScript {
-            frames: vec![susde_frame("994500000000000000000", "1988200000000000000000")],
+            frames: vec![susde_frame(
+                "994500000000000000000",
+                "1988200000000000000000",
+            )],
             close_after: false,
         },
     )])));
@@ -1058,7 +1064,12 @@ fn make_susde_fill_log(
     })
 }
 
-fn make_susde_index_log(block_hex: &str, tx_hash: &str, log_index_hex: &str, py_index: u128) -> JsonValue {
+fn make_susde_index_log(
+    block_hex: &str,
+    tx_hash: &str,
+    log_index_hex: &str,
+    py_index: u128,
+) -> JsonValue {
     use crate::pendle::events::yt_new_interest_index_topic;
     let yt_addr = "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd";
     json!({
@@ -1171,7 +1182,11 @@ fn delayed_fill_across_segment_rotation_does_not_reopen_finalized_segment() {
     app.flush_all().unwrap();
     app.close_writers().unwrap();
     let files = segment_files(&tmp.join("pendlelob").join("events"));
-    assert_eq!(files.len(), 2, "expected 2 distinct finalized segments: {files:?}");
+    assert_eq!(
+        files.len(),
+        2,
+        "expected 2 distinct finalized segments: {files:?}"
+    );
     let reader = HistoricalMarketDataReader::new(Some(tmp.clone())).unwrap();
     let replayed = reader
         .load_packets(
@@ -1201,7 +1216,10 @@ fn delayed_fill_across_segment_rotation_does_not_reopen_finalized_segment() {
     let ws_url = runtime.block_on(serve_fake_socketio(HashMap::from([(
         socket_room(143, SUSDE_MARKET, 3),
         RoomScript {
-            frames: vec![susde_frame("994500000000000000000", "1988200000000000000000")],
+            frames: vec![susde_frame(
+                "994500000000000000000",
+                "1988200000000000000000",
+            )],
             close_after: false,
         },
     )])));
@@ -1295,7 +1313,11 @@ fn delayed_fill_across_segment_rotation_does_not_reopen_finalized_segment() {
                 .flat_map(|p| p.updates())
                 .filter_map(|u| u.as_trade_update())
                 .collect();
-            assert_eq!(trades.len(), 1, "expected delayed fill across rotation: {trades:?}");
+            assert_eq!(
+                trades.len(),
+                1,
+                "expected delayed fill across rotation: {trades:?}"
+            );
             assert!((trades[0].price - 0.98).abs() < 1e-12);
         },
     );
@@ -1320,7 +1342,11 @@ fn unacknowledged_ws_subscribe_falls_back_to_http_polling_without_stalling_fills
                 let (mut socket, _) = accept_room(stream).await;
                 let frame = susde_frame("994500000000000000000", "1988200000000000000000");
                 for _ in 0..20 {
-                    if socket.send(Message::Text(frame.clone().into())).await.is_err() {
+                    if socket
+                        .send(Message::Text(frame.clone().into()))
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1452,7 +1478,10 @@ fn same_height_replacement_block_rescans_canonical_fills_and_deduplicates() {
     let ws_url = runtime.block_on(serve_fake_socketio(HashMap::from([(
         socket_room(143, SUSDE_MARKET, 3),
         RoomScript {
-            frames: vec![susde_frame("994500000000000000000", "1988200000000000000000")],
+            frames: vec![susde_frame(
+                "994500000000000000000",
+                "1988200000000000000000",
+            )],
             close_after: false,
         },
     )])));
@@ -1583,7 +1612,10 @@ fn ws_ahead_of_http_empty_logs_does_not_skip_block() {
     let ws_url = runtime.block_on(serve_fake_socketio(HashMap::from([(
         socket_room(143, SUSDE_MARKET, 3),
         RoomScript {
-            frames: vec![susde_frame("994500000000000000000", "1988200000000000000000")],
+            frames: vec![susde_frame(
+                "994500000000000000000",
+                "1988200000000000000000",
+            )],
             close_after: false,
         },
     )])));
@@ -2139,9 +2171,21 @@ fn multichain_expand_entries_and_resolve_fill_chains_cover_all_nine_chains() {
             assert_eq!(chains.len(), 9);
             for cfg in chains {
                 assert_eq!(cfg.limit_router, monte_venues::pendle_lob::LIMIT_ROUTER);
-                assert!(cfg.http_url.starts_with("https://"), "chain {}", cfg.chain_id);
-                let expected_range = if cfg.chain_id == MONAD_CHAIN_ID { 100 } else { 400 };
-                assert_eq!(cfg.max_block_range, expected_range, "chain {}", cfg.chain_id);
+                assert!(
+                    cfg.http_url.starts_with("https://"),
+                    "chain {}",
+                    cfg.chain_id
+                );
+                let expected_range = if cfg.chain_id == MONAD_CHAIN_ID {
+                    100
+                } else {
+                    400
+                };
+                assert_eq!(
+                    cfg.max_block_range, expected_range,
+                    "chain {}",
+                    cfg.chain_id
+                );
             }
         },
     );

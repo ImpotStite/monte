@@ -164,7 +164,9 @@ fn book(frame: &Frame, kind: WindowedKind) -> Result<ParsedMessage<ArcusTradeExt
         eprintln!("Arcus {pair} has no book: it may be OFFLINE");
         return Ok(ParsedMessage::Control);
     };
-    let global_seq = book.global_sequence_id.context("missing globalSequenceId")?;
+    let global_seq = book
+        .global_sequence_id
+        .context("missing globalSequenceId")?;
     ensure!(
         market_seq >= 0 && global_seq > 0,
         "invalid Arcus {pair} sequence {market_seq}/{global_seq}"
@@ -231,8 +233,14 @@ fn images(market: &str, kind: WindowedKind) -> ParsedMessage<ArcusTradeExtra> {
 /// already is as requested.
 fn images_unchanged(error: &str) -> Option<(&str, WindowedKind)> {
     [
-        ("Not subscribed to l2Orderbook:", WindowedKind::ImagesStopped),
-        ("Already subscribed to l2Orderbook:", WindowedKind::ImagesStarted),
+        (
+            "Not subscribed to l2Orderbook:",
+            WindowedKind::ImagesStopped,
+        ),
+        (
+            "Already subscribed to l2Orderbook:",
+            WindowedKind::ImagesStarted,
+        ),
     ]
     .into_iter()
     .find_map(|(prefix, kind)| Some((error.strip_prefix(prefix)?, kind)))
@@ -241,7 +249,10 @@ fn images_unchanged(error: &str) -> Option<(&str, WindowedKind)> {
 fn subject<'a>(frame: &Frame<'a>) -> Result<(&'a str, &'a str)> {
     Ok((
         frame.id.context("Arcus frame without a market")?,
-        frame.contents.context("Arcus frame without contents")?.get(),
+        frame
+            .contents
+            .context("Arcus frame without contents")?
+            .get(),
     ))
 }
 

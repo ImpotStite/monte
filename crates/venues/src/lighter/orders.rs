@@ -176,7 +176,8 @@ impl OutgoingBatch {
                 let infos_len: usize = txs.iter().map(|tx| tx.tx_info.len()).sum();
                 // Double-escaping `tx_info` expands each `"` to `\\\"` (+2 bytes)
                 // plus ~8 bytes per tx for framing and types.
-                let mut out = String::with_capacity(96 + self.id.len() + infos_len * 2 + txs.len() * 12);
+                let mut out =
+                    String::with_capacity(96 + self.id.len() + infos_len * 2 + txs.len() * 12);
                 let _ = write!(
                     out,
                     r#"{{"type":"jsonapi/sendtxbatch","data":{{"id":"{}","tx_types":"["#,
@@ -428,9 +429,7 @@ impl LighterOrders {
     }
     /// Whether queued requests are waiting for `key`'s nonce to be read again.
     pub(crate) fn refresh_needed(&self, key: usize) -> bool {
-        self.nonce_unknown(key)
-            && self.has_queued_for(key)
-            && self.flight_count(key) == 0
+        self.nonce_unknown(key) && self.has_queued_for(key) && self.flight_count(key) == 0
     }
     /// Whether to read `key`'s nonce before anything is queued, so the next
     /// order does not wait for it. Not while a transaction sent on the key has
@@ -925,7 +924,11 @@ impl LighterOrders {
     /// A failed REST send has no socket reply to wait for. Its nonce may
     /// have been consumed, so the next sweep must read it from the venue.
     pub(super) fn abandon_sweep(&mut self, request_id: &str) {
-        if let Some(pos) = self.in_flight.iter().position(|batch| batch.id == request_id) {
+        if let Some(pos) = self
+            .in_flight
+            .iter()
+            .position(|batch| batch.id == request_id)
+        {
             let batch = self.in_flight.remove(pos).expect("matched sweep");
             self.keys[batch.key].next_nonce = None;
         }

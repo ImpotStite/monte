@@ -581,7 +581,8 @@ mod tests {
         assert_eq!(instrument_namespace("DBX.EQUSM.SPY"), None);
         assert_eq!(instrument_namespace("COINBASE.BTCUSD"), None);
         assert_eq!(
-            dataset_for_instrument("DB.EQUSM.SPY").map(|d| (d.archive_dir(), archive_namespace_dir(d))),
+            dataset_for_instrument("DB.EQUSM.SPY")
+                .map(|d| (d.archive_dir(), archive_namespace_dir(d))),
             Some(("db".to_owned(), "equsm".to_owned()))
         );
         assert_eq!(
@@ -601,8 +602,11 @@ mod tests {
             Some("XNYS.PILLAR")
         );
         assert_eq!(
-            dataset_for_instrument("IEXG.DBMBP1.SPY")
-                .map(|d| (d.name, d.archive_dir(), archive_namespace_dir(d))),
+            dataset_for_instrument("IEXG.DBMBP1.SPY").map(|d| (
+                d.name,
+                d.archive_dir(),
+                archive_namespace_dir(d)
+            )),
             Some(("IEXG.TOPS", "iexg".to_owned(), "dbmbp1".to_owned()))
         );
         assert_eq!(

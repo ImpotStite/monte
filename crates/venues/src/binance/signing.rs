@@ -7,9 +7,9 @@
 //! `signature` to be sorted alphabetically by key and formatted as
 //! `key=value&...` before signing.
 
+use crate::signing::hmac;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use crate::signing::hmac;
 use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::Value;
 use sha2::Sha256;
@@ -65,7 +65,9 @@ impl BinanceSigner {
     /// Sign `payload` (the UTF-8 query string without `signature`).
     pub(crate) fn sign_payload(&self, payload: &str) -> String {
         match &self.key {
-            SigningMaterial::Hmac(secret) => hex::encode(hmac::<Sha256>(secret, payload.as_bytes())),
+            SigningMaterial::Hmac(secret) => {
+                hex::encode(hmac::<Sha256>(secret, payload.as_bytes()))
+            }
             SigningMaterial::Ed25519(signing_key) => {
                 let sig = signing_key.sign(payload.as_bytes());
                 BASE64.encode(sig.to_bytes())
@@ -75,10 +77,7 @@ impl BinanceSigner {
 
     /// Build a signed REST query string from `params` plus `timestamp`.
     pub(crate) fn signed_query(&self, params: &[(&str, String)], timestamp_ms: u64) -> String {
-        let mut parts: Vec<String> = params
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect();
+        let mut parts: Vec<String> = params.iter().map(|(k, v)| format!("{k}={v}")).collect();
         parts.push(format!("timestamp={timestamp_ms}"));
         let payload = parts.join("&");
         let signature = percent_encode_signature(&self.sign_payload(&payload));

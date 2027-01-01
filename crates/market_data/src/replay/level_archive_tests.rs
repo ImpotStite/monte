@@ -366,9 +366,9 @@ fn archived_coinbase_and_lighter_trade_metadata_decode_into_venue_variants() {
     .unwrap();
     assert_eq!(cb_updates.len(), 1);
     match &cb_updates[0].payload {
-        monte_feed::MarketDataUpdatePayload::PublicTrade(monte_feed::PublicTradeUpdate::Coinbase(
-            cb,
-        )) => {
+        monte_feed::MarketDataUpdatePayload::PublicTrade(
+            monte_feed::PublicTradeUpdate::Coinbase(cb),
+        ) => {
             assert_eq!(
                 cb.taker_order_id,
                 Some(0x550e_8400_e29b_41d4_a716_4466_5544_0000)
@@ -420,9 +420,9 @@ fn archived_coinbase_and_lighter_trade_metadata_decode_into_venue_variants() {
     .unwrap();
     assert_eq!(lt_updates.len(), 1);
     match &lt_updates[0].payload {
-        monte_feed::MarketDataUpdatePayload::PublicTrade(monte_feed::PublicTradeUpdate::Lighter(
-            lt,
-        )) => {
+        monte_feed::MarketDataUpdatePayload::PublicTrade(
+            monte_feed::PublicTradeUpdate::Lighter(lt),
+        ) => {
             let mut expected = [0u8; 40];
             expected[0] = 0xde;
             expected[39] = 0xad;
@@ -675,7 +675,10 @@ fn atlas_source_sequence_and_legacy_trade_id_fallback_match_between_fast_and_ser
                     None => Value::Union(0, Box::new(Value::Null)),
                 },
             ),
-            ("prevUpdateId".into(), Value::Union(0, Box::new(Value::Null))),
+            (
+                "prevUpdateId".into(),
+                Value::Union(0, Box::new(Value::Null)),
+            ),
             ("streamSeq".into(), Value::Union(0, Box::new(Value::Null))),
             ("timestampNs".into(), Value::Long(ts_ns)),
             ("receivedTimestampNs".into(), Value::Long(recv_ns)),
@@ -784,8 +787,8 @@ fn atlas_source_sequence_and_legacy_trade_id_fallback_match_between_fast_and_ser
     assert_eq!(seqs, vec![Some(100), Some(105), Some(108)]);
 
     // Non-ATLAS instruments keep header.source_sequence == None.
-    let non_atlas = replay_archive_file(&archive, &seg_path, &InstrumentId::from("BYBIT.BTCUSDTP"))
-        .unwrap();
+    let non_atlas =
+        replay_archive_file(&archive, &seg_path, &InstrumentId::from("BYBIT.BTCUSDTP")).unwrap();
     assert!(non_atlas.iter().all(|u| u.header.source_sequence.is_none()));
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -813,11 +816,22 @@ fn gum_recording_before_cache_age_keeps_every_fill_in_both_decoders() {
     let actual: Vec<_> = packets.into_iter().flat_map(|p| p.into_updates()).collect();
     assert_eq!(actual.len(), 708);
     assert_eq!(actual, expected);
-    let fills: Vec<_> = actual.iter().filter_map(|update| match &update.payload {
-        monte_feed::MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::Gum(t)) => Some(t),
-        _ => None,
-    }).collect();
+    let fills: Vec<_> = actual
+        .iter()
+        .filter_map(|update| match &update.payload {
+            monte_feed::MarketDataUpdatePayload::PublicTrade(PublicTradeUpdate::Gum(t)) => Some(t),
+            _ => None,
+        })
+        .collect();
     assert_eq!(fills.len(), 13);
-    assert!(fills.iter().all(|t| !t.trade_id.is_empty() && !t.buyer.is_empty() && !t.seller.is_empty()));
-    assert!(fills.windows(2).any(|pair| pair[0].trade_id == pair[1].trade_id));
+    assert!(
+        fills
+            .iter()
+            .all(|t| !t.trade_id.is_empty() && !t.buyer.is_empty() && !t.seller.is_empty())
+    );
+    assert!(
+        fills
+            .windows(2)
+            .any(|pair| pair[0].trade_id == pair[1].trade_id)
+    );
 }

@@ -6,13 +6,13 @@ use crate::{
     time::{format_timestamp, format_timestamp_pair, timestamp_u64},
     update::update_to_string,
 };
+use anyhow::{Context, Result, anyhow, bail};
 use monte_core::{InstrumentId, Timestamp};
 use monte_engine::MarketDataEngine;
 use monte_market_data::replay::{
     CONTINUOUS_REPLAY_WINDOW_NS, HistoricalMarketDataReader, HistoricalReplayRun,
 };
 use monte_signals::SignalRegistry;
-use anyhow::{Context, Result, anyhow, bail};
 
 pub(crate) struct FeedReplay {
     args: Args,
@@ -165,8 +165,16 @@ mod tests {
         let start = |instrument: &str, root: &str, extra: &[&str]| {
             let root = format!("{}/../../tests/fixtures/{root}", env!("CARGO_MANIFEST_DIR"));
             let args = [
-                "--instrument", instrument, "--market-data-root", &root,
-                "--date", "2026-12-01", "--start-time", "00:00", "--stop-time", "00:01",
+                "--instrument",
+                instrument,
+                "--market-data-root",
+                &root,
+                "--date",
+                "2026-12-01",
+                "--start-time",
+                "00:00",
+                "--stop-time",
+                "00:01",
             ];
             let args = args.iter().chain(extra).map(|&arg| arg.to_owned());
             FeedReplay::new(Args::parse(args).unwrap()).map(drop)

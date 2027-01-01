@@ -2,13 +2,13 @@ use super::*;
 use crate::test_env::{
     replay_recent, segment_definition, segment_files, segment_rows, with_recorder_env,
 };
-use monte_core::Side;
-use monte_engine::{MarketDataUpdatePayload, PublicTradeUpdate};
-use monte_venues::databento::MarketDefinition;
 use databento::dbn::{
     ErrorCode, ErrorMsg, Metadata, RecordRef, SymbolMappingMsg,
     encode::{DbnEncodable, EncodeRecord, dbn::Encoder},
 };
+use monte_core::Side;
+use monte_engine::{MarketDataUpdatePayload, PublicTradeUpdate};
+use monte_venues::databento::MarketDefinition;
 use serde_json::{Value as JsonValue, json};
 use std::path::Path;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -204,7 +204,9 @@ async fn fake_historical(book: Book, trades: Vec<TradeMsg>) -> String {
                         (Book::Mbp10(book), _, _, true, _) => {
                             Ok(dbn_body(DbnSchema::Mbp10, std::slice::from_ref(book)))
                         }
-                        (Book::Mbo(records), _, _, _, true) => Ok(dbn_body(DbnSchema::Mbo, records)),
+                        (Book::Mbo(records), _, _, _, true) => {
+                            Ok(dbn_body(DbnSchema::Mbo, records))
+                        }
                         (_, false, false, false, false) => Ok(dbn_body(DbnSchema::Trades, &trades)),
                         _ => Err(br#"{"detail":{"case":"dataset_schema_not_supported"}}"#.to_vec()),
                     };
@@ -648,41 +650,75 @@ fn a_nasdaq_itch_mbo_backfill_writes_snapshots_and_replays_order_by_order() {
     let write_start = now - 120_000_000_000;
     let write_end = now - 30_000_000_000;
 
-    let mbo = |ts: i64,
-               seq: u32,
-               action: u8,
-               side: u8,
-               order_id: u64,
-               price: i64,
-               size: u32|
-     -> MboMsg {
-        let mut msg = MboMsg::default();
-        msg.hd.ts_event = u64::try_from(ts).unwrap();
-        msg.ts_recv = u64::try_from(ts).unwrap();
-        msg.hd.instrument_id = 42;
-        msg.hd.publisher_id = 2;
-        msg.sequence = seq;
-        msg.action = action as std::ffi::c_char;
-        msg.side = side as std::ffi::c_char;
-        msg.order_id = order_id;
-        msg.price = price;
-        msg.size = size;
-        msg
-    };
+    let mbo =
+        |ts: i64, seq: u32, action: u8, side: u8, order_id: u64, price: i64, size: u32| -> MboMsg {
+            let mut msg = MboMsg::default();
+            msg.hd.ts_event = u64::try_from(ts).unwrap();
+            msg.ts_recv = u64::try_from(ts).unwrap();
+            msg.hd.instrument_id = 42;
+            msg.hd.publisher_id = 2;
+            msg.sequence = seq;
+            msg.action = action as std::ffi::c_char;
+            msg.side = side as std::ffi::c_char;
+            msg.order_id = order_id;
+            msg.price = price;
+            msg.size = size;
+            msg
+        };
 
     let records = vec![
         // Pre-window resting orders: seeded into the initial snapshot at write_start.
-        mbo(seed_start + 1_000, 1, b'A', b'B', 1001, 500_000_000_000, 100),
-        mbo(seed_start + 2_000, 2, b'A', b'A', 1002, 500_020_000_000, 200),
+        mbo(
+            seed_start + 1_000,
+            1,
+            b'A',
+            b'B',
+            1001,
+            500_000_000_000,
+            100,
+        ),
+        mbo(
+            seed_start + 2_000,
+            2,
+            b'A',
+            b'A',
+            1002,
+            500_020_000_000,
+            200,
+        ),
         // In-window Add right at write_start (sequence 0) must not be skipped
         // by the pre-window seed snapshot at write_start (sequence -1).
         mbo(write_start, 3, b'A', b'B', 1003, 499_990_000_000, 50),
         // In-window Modify moving order 1003 up to 500.00 with size 75.
-        mbo(write_start + 20_000, 4, b'M', b'B', 1003, 500_000_000_000, 75),
+        mbo(
+            write_start + 20_000,
+            4,
+            b'M',
+            b'B',
+            1003,
+            500_000_000_000,
+            75,
+        ),
         // In-window Trade + Fill + partial Cancel against resting ask 1002 (50 shares).
         mbo(write_start + 30_000, 5, b'T', b'B', 0, 500_020_000_000, 50),
-        mbo(write_start + 30_000, 6, b'F', b'A', 1002, 500_020_000_000, 50),
-        mbo(write_start + 30_000, 7, b'C', b'A', 1002, 500_020_000_000, 50),
+        mbo(
+            write_start + 30_000,
+            6,
+            b'F',
+            b'A',
+            1002,
+            500_020_000_000,
+            50,
+        ),
+        mbo(
+            write_start + 30_000,
+            7,
+            b'C',
+            b'A',
+            1002,
+            500_020_000_000,
+            50,
+        ),
         // Event 65s later triggers a second 1-minute snapshot.
         mbo(
             write_start + 65_000_000_000,
@@ -730,8 +766,7 @@ fn a_nasdaq_itch_mbo_backfill_writes_snapshots_and_replays_order_by_order() {
             assert!(!snapshot_files.is_empty(), "{snapshot_files:?}");
             let snapshot_rows: usize = snapshot_files.iter().map(|f| segment_rows(f)).sum();
             assert_eq!(
-                snapshot_rows,
-                2,
+                snapshot_rows, 2,
                 "initial snapshot at write_start + 1-minute snapshot at +65s"
             );
 
@@ -883,14 +918,10 @@ fn mbo_clear_revalidates_on_next_add_and_preserves_fifo_queue_sequence() {
     let apply = |updates: Vec<MarketDataUpdate>, feed: &mut monte_feed::Feed| {
         for update in updates {
             match update.payload {
-                MarketDataUpdatePayload::Snapshot(
-                    monte_engine::SnapshotUpdate::BookSnapshot(snap),
-                ) => {
-                    *feed = monte_feed::Feed::from_levels(
-                        snap.instrument,
-                        snap.bids,
-                        snap.asks,
-                    );
+                MarketDataUpdatePayload::Snapshot(monte_engine::SnapshotUpdate::BookSnapshot(
+                    snap,
+                )) => {
+                    *feed = monte_feed::Feed::from_levels(snap.instrument, snap.bids, snap.asks);
                 }
                 MarketDataUpdatePayload::Order(monte_engine::OrderUpdate::Add(
                     monte_engine::AddOrderUpdate::BookUpdate(order),
@@ -1060,8 +1091,8 @@ fn a_snapshot_without_f_last_flushes_before_next_event_and_bare_add_is_not_compl
     // 2. F_SNAPSHOT records without F_LAST flush on the first non-snapshot record.
     let mut book = MboBookState::default();
     let f_snapshot = databento::dbn::flags::SNAPSHOT;
-    assert!(book
-        .apply_record(
+    assert!(
+        book.apply_record(
             &instrument,
             &MboRecord {
                 timestamp_ns: 1_000,
@@ -1073,7 +1104,8 @@ fn a_snapshot_without_f_last_flushes_before_next_event_and_bare_add_is_not_compl
                 flags: f_snapshot,
             },
         )
-        .is_empty());
+        .is_empty()
+    );
     assert!(book.in_snapshot());
     assert!(!book.is_complete());
 
@@ -1107,10 +1139,8 @@ fn a_snapshot_without_f_last_flushes_before_next_event_and_bare_add_is_not_compl
 /// `replay_recent` matches the live `MboBookState` and trades identically.
 #[test]
 fn a_live_mbo_session_matches_replay_over_the_same_records() {
-    let root = std::env::temp_dir().join(format!(
-        "databento_live_mbo_parity_{}",
-        std::process::id()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("databento_live_mbo_parity_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let definition = monte_venues::databento::define_with_schema(
         &["SPY".to_owned()],
@@ -1134,15 +1164,8 @@ fn a_live_mbo_session_matches_replay_over_the_same_records() {
         )
         .unwrap(),
         snapshot_writer: Some(
-            new_snapshot_background(
-                snapshot_schema,
-                Codec::Null,
-                dataset_root,
-                &market,
-                0,
-                None,
-            )
-            .unwrap(),
+            new_snapshot_background(snapshot_schema, Codec::Null, dataset_root, &market, 0, None)
+                .unwrap(),
         ),
         instrument: InstrumentId::from("XNAS.DBMBO.SPY"),
         config: market,
@@ -1163,7 +1186,13 @@ fn a_live_mbo_session_matches_replay_over_the_same_records() {
     let base_ns = now_ns - 120_000_000_000;
     let f_snapshot = databento::dbn::flags::SNAPSHOT;
     let f_last = databento::dbn::flags::LAST;
-    let make = |ts: i64, action: &str, side: Option<Side>, order_id: &str, price: f64, size: f64, flags: u8| {
+    let make = |ts: i64,
+                action: &str,
+                side: Option<Side>,
+                order_id: &str,
+                price: f64,
+                size: f64,
+                flags: u8| {
         DatabentoEvent {
             ts_event_ns: ts - 10,
             ts_recv_ns: ts,
@@ -1185,10 +1214,26 @@ fn a_live_mbo_session_matches_replay_over_the_same_records() {
 
     // Batch 1: F_SNAPSHOT .. F_SNAPSHOT | F_LAST seeds the book and writes snapshot #1.
     runtime
-        .append_event(make(base_ns, "A", Some(Side::Buy), "1001", 500.00, 100.0, f_snapshot))
+        .append_event(make(
+            base_ns,
+            "A",
+            Some(Side::Buy),
+            "1001",
+            500.00,
+            100.0,
+            f_snapshot,
+        ))
         .unwrap();
     runtime
-        .append_event(make(base_ns, "A", Some(Side::Sell), "1004", 500.05, 10.0, f_snapshot))
+        .append_event(make(
+            base_ns,
+            "A",
+            Some(Side::Sell),
+            "1004",
+            500.05,
+            10.0,
+            f_snapshot,
+        ))
         .unwrap();
     runtime
         .append_event(make(
@@ -1207,13 +1252,29 @@ fn a_live_mbo_session_matches_replay_over_the_same_records() {
     // triggers a deferred snapshot at flush_live() reflecting the post-cancel book.
     let batch2_ns = base_ns + 65_000_000_000;
     runtime
-        .append_event(make(batch2_ns, "C", Some(Side::Sell), "1004", 500.05, 10.0, 0))
+        .append_event(make(
+            batch2_ns,
+            "C",
+            Some(Side::Sell),
+            "1004",
+            500.05,
+            10.0,
+            0,
+        ))
         .unwrap();
     runtime
         .append_event(make(batch2_ns, "T", Some(Side::Buy), "0", 500.02, 50.0, 0))
         .unwrap();
     runtime
-        .append_event(make(batch2_ns, "F", Some(Side::Sell), "1002", 500.02, 50.0, 0))
+        .append_event(make(
+            batch2_ns,
+            "F",
+            Some(Side::Sell),
+            "1002",
+            500.02,
+            50.0,
+            0,
+        ))
         .unwrap();
     runtime
         .append_event(make(
@@ -1231,7 +1292,15 @@ fn a_live_mbo_session_matches_replay_over_the_same_records() {
     // Batch 3 (70s later): Add a new bid and modify order 1001.
     let batch3_ns = base_ns + 70_000_000_000;
     runtime
-        .append_event(make(batch3_ns, "A", Some(Side::Buy), "1003", 500.01, 40.0, 0))
+        .append_event(make(
+            batch3_ns,
+            "A",
+            Some(Side::Buy),
+            "1003",
+            500.01,
+            40.0,
+            0,
+        ))
         .unwrap();
     runtime
         .append_event(make(

@@ -2,8 +2,8 @@
 //! All prices, sizes, timestamps, IDs, and hashes below are invented.
 use super::*;
 use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
-use crate::sequenced_obu::CategoryApp;
 use crate::replay::HistoricalMarketDataReader;
+use crate::sequenced_obu::CategoryApp;
 use crate::test_env::{
     Hangup, Pace, assert_gave_up, assert_live_replay_equivalence, batched_socket,
     captured_envelopes, capturing_nats, frames, parity_signals, reconnect_books,
@@ -180,12 +180,15 @@ fn only_applied_depth_resets_the_quiet_market_warning() {
                 let ParsedMessage::Obu(obu) = parse(frame).unwrap() else {
                     panic!("not depth")
                 };
-                app.handle_obu(obu, 1_798_100_000_200_000_000, None).unwrap();
+                app.handle_obu(obu, 1_798_100_000_200_000_000, None)
+                    .unwrap();
                 // Quiet at this time only if the frame left the timer alone.
                 let now = before + limit - Duration::from_nanos(1);
                 !app.newly_quiet_markets(now, limit).is_empty()
             };
-            let stale = DELTA.replace("\"pu\":100", "\"pu\":99").replace("101", "100");
+            let stale = DELTA
+                .replace("\"pu\":100", "\"pu\":99")
+                .replace("101", "100");
             assert!(quiet_after(DELTA), "delta before any snapshot");
             assert!(!quiet_after(SNAPSHOT), "applied snapshot");
             assert!(quiet_after(&stale), "stale delta");

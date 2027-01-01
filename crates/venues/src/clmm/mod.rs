@@ -271,8 +271,14 @@ mod registry_tests {
             ARBITRUM_CHAIN_ID,
             999_999,
         ] {
-            assert!(crate::slipstream::factory(non_slipstream).is_err(), "{non_slipstream}");
-            assert!(crate::slipstream::storage(non_slipstream).is_err(), "{non_slipstream}");
+            assert!(
+                crate::slipstream::factory(non_slipstream).is_err(),
+                "{non_slipstream}"
+            );
+            assert!(
+                crate::slipstream::storage(non_slipstream).is_err(),
+                "{non_slipstream}"
+            );
         }
     }
 
@@ -288,7 +294,8 @@ mod registry_tests {
                 .instrument,
             "UNIV4.143.MONUSDC_500"
         );
-        let weth_on_monad = orient_pair("UNIV4", MONAD_CHAIN_ID, &mon_weth, &mon_usdc, 500).unwrap();
+        let weth_on_monad =
+            orient_pair("UNIV4", MONAD_CHAIN_ID, &mon_weth, &mon_usdc, 500).unwrap();
         assert_eq!(weth_on_monad.instrument, "UNIV4.143.WETHUSDC_500");
         assert!(!weth_on_monad.inverted);
 
@@ -327,7 +334,10 @@ mod registry_tests {
             assert!(inv_usdc.inverted);
 
             let inv_meme = orient_pair("UNIV4", chain_id, &native_eth, &meme, 3000).unwrap();
-            assert_eq!(inv_meme.instrument, format!("UNIV4.{chain_id}.MEMEETH_3000"));
+            assert_eq!(
+                inv_meme.instrument,
+                format!("UNIV4.{chain_id}.MEMEETH_3000")
+            );
             assert!(inv_meme.inverted);
         }
 
@@ -337,26 +347,43 @@ mod registry_tests {
         let elysium_usdc = tok("0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65", "USDC", 6);
         let native_hype = Token::native_for("HYPE", 18);
 
-        let whype_kntq = orient_pair("UNIV4", ELYSIUM_CHAIN_ID, &elysium_whype, &elysium_kntq, 3000).unwrap();
+        let whype_kntq = orient_pair(
+            "UNIV4",
+            ELYSIUM_CHAIN_ID,
+            &elysium_whype,
+            &elysium_kntq,
+            3000,
+        )
+        .unwrap();
         assert_eq!(whype_kntq.instrument, "UNIV4.99901.KNTQHYPE_3000");
         assert!(whype_kntq.inverted);
 
-        let usdc_whype = orient_pair("UNIV4", ELYSIUM_CHAIN_ID, &elysium_usdc, &elysium_whype, 500).unwrap();
+        let usdc_whype = orient_pair(
+            "UNIV4",
+            ELYSIUM_CHAIN_ID,
+            &elysium_usdc,
+            &elysium_whype,
+            500,
+        )
+        .unwrap();
         assert_eq!(usdc_whype.instrument, "UNIV4.99901.HYPEUSDC_500");
         assert!(usdc_whype.inverted);
 
-        let native_usdc = orient_pair("UNIV4", ELYSIUM_CHAIN_ID, &native_hype, &elysium_usdc, 3000).unwrap();
+        let native_usdc =
+            orient_pair("UNIV4", ELYSIUM_CHAIN_ID, &native_hype, &elysium_usdc, 3000).unwrap();
         assert_eq!(native_usdc.instrument, "UNIV4.99901.HYPEUSDC_3000");
         assert!(!native_usdc.inverted);
 
         let hype_whype = tok(HYPEREVM_WRAPPED_NATIVE, "WHYPE", 18);
         let hype_usdc = tok("0xb88339cb7199b77e23db6e890353e22632ba630f", "USDC", 6);
         let hype_usdt0 = tok("0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb", "USD₮0", 6);
-        let straight_999 = orient_pair("UNIV3", HYPEREVM_CHAIN_ID, &hype_whype, &hype_usdc, 500).unwrap();
+        let straight_999 =
+            orient_pair("UNIV3", HYPEREVM_CHAIN_ID, &hype_whype, &hype_usdc, 500).unwrap();
         assert_eq!(straight_999.instrument, "UNIV3.999.HYPEUSDC_500");
         assert!(!straight_999.inverted);
 
-        let stables_999 = orient_pair("UNIV4", HYPEREVM_CHAIN_ID, &hype_usdc, &hype_usdt0, 100).unwrap();
+        let stables_999 =
+            orient_pair("UNIV4", HYPEREVM_CHAIN_ID, &hype_usdc, &hype_usdt0, 100).unwrap();
         assert_eq!(stables_999.instrument, "UNIV4.999.USDCUSDT0_100");
         assert!(!stables_999.inverted);
     }

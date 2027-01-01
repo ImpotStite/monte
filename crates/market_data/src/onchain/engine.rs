@@ -648,11 +648,7 @@ impl<V: OnchainVenue> Engine<V> {
             }
             self.activate_pending_joins(source, settings).await?;
             let batch_cap = end.min(self.next_block + source.batch_blocks(settings.batch) - 1);
-            let next_join = self
-                .pending_join
-                .iter()
-                .map(|(_, through)| *through)
-                .min();
+            let next_join = self.pending_join.iter().map(|(_, through)| *through).min();
             let (from, to) = (
                 self.next_block,
                 next_join.map_or(batch_cap, |through| batch_cap.min(through)),
@@ -1054,11 +1050,7 @@ async fn first_block_at_or_after(
 /// Last block strictly before `target_ns`, given that block `hi` is at or after
 /// `target_ns`. Walks backward in doubling steps, then binary-searches the
 /// bracketing range.
-async fn last_block_before(
-    source: &impl LogSource,
-    hi: u64,
-    target_ns: i64,
-) -> Result<BlockRef> {
+async fn last_block_before(source: &impl LogSource, hi: u64, target_ns: i64) -> Result<BlockRef> {
     let mut upper = hi;
     let mut step = 1u64;
     let mut lower = hi.saturating_sub(step);

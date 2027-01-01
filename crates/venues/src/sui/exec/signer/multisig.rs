@@ -111,12 +111,12 @@ impl Signer for HybridPqMultisigSigner {
             MultisigAggregator::new_with_transaction(self.committee.clone(), transaction);
         let ed_sig = self.ed25519.sign_transaction(transaction)?;
         let pq_sig = self.mldsa65.sign_transaction(transaction)?;
-        aggregator
-            .add_signature(ed_sig)
-            .map_err(|err| SignError(format!("hybrid multisig ed25519 aggregation failed: {err}")))?;
-        aggregator
-            .add_signature(pq_sig)
-            .map_err(|err| SignError(format!("hybrid multisig mldsa65 aggregation failed: {err}")))?;
+        aggregator.add_signature(ed_sig).map_err(|err| {
+            SignError(format!("hybrid multisig ed25519 aggregation failed: {err}"))
+        })?;
+        aggregator.add_signature(pq_sig).map_err(|err| {
+            SignError(format!("hybrid multisig mldsa65 aggregation failed: {err}"))
+        })?;
         let aggregated = aggregator
             .finish()
             .map_err(|err| SignError(format!("hybrid multisig finalization failed: {err}")))?;

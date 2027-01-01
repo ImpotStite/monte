@@ -298,10 +298,11 @@ pub(super) fn live_sim_runtime(
             .unwrap_or(default_fill_delta_ms);
         let queue_model = spec.map(|s| s.level_queue_model.0).unwrap_or_default();
 
-        let mut sim_cfg = OrderBookExchangeSimulatorConfig::with_latency_model(LatencyModel::ConstantReceive {
-            request,
-            fill_delta_vs_md_ms: fill_delta_ms,
-        })
+        let mut sim_cfg =
+            OrderBookExchangeSimulatorConfig::with_latency_model(LatencyModel::ConstantReceive {
+                request,
+                fill_delta_vs_md_ms: fill_delta_ms,
+            })
             .with_fees(fees[instrument].flat)
             .with_level_queue_model(queue_model)
             .with_fill_on_book_cross(spec.and_then(|s| s.fill_on_book_cross).unwrap_or(true));

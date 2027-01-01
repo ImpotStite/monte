@@ -662,7 +662,9 @@ fn slipstream_dynamic_fee_reprices_book_when_updated() {
     let tight_bid = book.bids().values().next_back().unwrap().price;
     assert!(tight_bid > wide_bid && tight_ask < wide_ask);
     let diff_count = match &update.payload {
-        monte_engine::MarketDataUpdatePayload::Level(monte_engine::LevelUpdate::MultiLevelBookUpdate(multi)) => {
+        monte_engine::MarketDataUpdatePayload::Level(
+            monte_engine::LevelUpdate::MultiLevelBookUpdate(multi),
+        ) => {
             assert_eq!(multi.timestamp, 123_456);
             assert!(multi.updates.iter().all(|u| {
                 u.blockchain_attrs
@@ -676,7 +678,11 @@ fn slipstream_dynamic_fee_reprices_book_when_updated() {
     assert!(diff_count > 0);
 
     // Repeating the same fee produces no diff update.
-    assert!(book.set_dynamic_fee_pips(Some(500), 123_999, 78).unwrap().is_none());
+    assert!(
+        book.set_dynamic_fee_pips(Some(500), 123_999, 78)
+            .unwrap()
+            .is_none()
+    );
 
     // Straight pool level price matches exact far edge * (1 - fee) and / (1 - fee).
     let straight_market = ClmmMarket {
@@ -695,7 +701,12 @@ fn slipstream_dynamic_fee_reprices_book_when_updated() {
     assert!((ask.price / (ask.curve.far_price / keep) - 1.0).abs() < 1e-12);
 
     // Fee >= 1_000_000 empties both sides without failing.
-    assert!(straight.set_dynamic_fee_pips(Some(1_000_000), 200, 10).unwrap().is_some());
+    assert!(
+        straight
+            .set_dynamic_fee_pips(Some(1_000_000), 200, 10)
+            .unwrap()
+            .is_some()
+    );
     assert!(straight.bids().is_empty() && straight.asks().is_empty());
 
     // An error inside draw() rolls dynamic_fee_pips back cleanly.
@@ -736,7 +747,11 @@ fn assert_fills_at_edge(offset: f64, print: bool, inverted: bool, edge: i32, ris
     market.inverted = inverted;
     let mut book = PoolBook::new(market, pool_at(from, L)).unwrap();
     // A rising pool price is a rising book price unless inverted.
-    let side = if rises ^ inverted { Side::Sell } else { Side::Buy };
+    let side = if rises ^ inverted {
+        Side::Sell
+    } else {
+        Side::Buy
+    };
     // The displayed level whose far edge is the order's.
     let beside = if rises { edge - 1 } else { edge };
     let key = if inverted { -beside } else { beside };
@@ -785,7 +800,9 @@ fn assert_fills_at_edge(offset: f64, print: bool, inverted: bool, edge: i32, ris
     } else {
         (0, 0)
     };
-    let updates = book.apply(&swap_to(to, amount0, amount1), &ctx(1, 0)).unwrap();
+    let updates = book
+        .apply(&swap_to(to, amount0, amount1), &ctx(1, 0))
+        .unwrap();
     for update in &updates {
         sim.on_market_data_update(update);
         if update.as_trade_update().is_some() {
@@ -866,14 +883,22 @@ fn redrawing_touched_ticks_matches_drawing_the_whole_book() {
                     } else {
                         positions[at].2 -= removed;
                     }
-                    PoolChange::Liquidity { lower, upper, delta: -removed }
+                    PoolChange::Liquidity {
+                        lower,
+                        upper,
+                        delta: -removed,
+                    }
                 }
                 6..=8 => {
                     let lower = tick + random(1400) as i32 - 700;
                     let upper = lower + 1 + random(300) as i32;
                     let delta = (1 + random(1_000)) as i128 * 1_000_000_000_000_000;
                     positions.push((lower, upper, delta));
-                    PoolChange::Liquidity { lower, upper, delta }
+                    PoolChange::Liquidity {
+                        lower,
+                        upper,
+                        delta,
+                    }
                 }
                 _ => PoolChange::ProtocolFee([0, 1 | (2 << 12), 1000][random(3) as usize]),
             };
@@ -890,7 +915,11 @@ fn redrawing_touched_ticks_matches_drawing_the_whole_book() {
             let at = (step + 1) * 1_000;
             let mut expected = diff(Side::Buy, &before.bids, &after.bids, at, &attrs);
             expected.extend(diff(Side::Sell, &before.asks, &after.asks, at, &attrs));
-            assert_eq!(level_changes(&updates), expected, "case {case} step {step} {change:?}");
+            assert_eq!(
+                level_changes(&updates),
+                expected,
+                "case {case} step {step} {change:?}"
+            );
             if matches!(change, PoolChange::Liquidity { delta, .. } if delta < 0) {
                 let best_bid = before.bids.keys().next_back();
                 let best_ask = before.asks.keys().next();
@@ -1006,14 +1035,7 @@ fn a_resting_order_fills_once_for_what_traded_past_it() {
             let side = if up ^ inverted { Side::Sell } else { Side::Buy };
             let mut book = pool_book(from, inverted);
             let mut sim = simulator_over(&book);
-            submit(
-                &mut sim,
-                2,
-                side,
-                limit_at(side, TICK, inverted),
-                1e9,
-                true,
-            );
+            submit(&mut sim, 2, side, limit_at(side, TICK, inverted), 1e9, true);
             assert_eq!(filled(&mut sim), (0.0, 0.0), "{label}");
             for update in book.apply(&whole_swap(from, to), &ctx(1, 0)).unwrap() {
                 sim.on_market_data_update(&update);

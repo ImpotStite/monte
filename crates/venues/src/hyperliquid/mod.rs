@@ -440,8 +440,8 @@ pub fn resolve(
         .iter()
         .map(|coin| {
             let definition = if is_outcome_coin(coin) {
-                let meta = outcomes
-                    .ok_or_else(|| format!("no Hyperliquid outcomeMeta for {coin}"))?;
+                let meta =
+                    outcomes.ok_or_else(|| format!("no Hyperliquid outcomeMeta for {coin}"))?;
                 resolve_outcome(coin, meta)?
             } else if is_spot_coin(coin) {
                 resolve_spot(coin, spot)?
@@ -577,7 +577,10 @@ fn parse_outcome_description(description: &str) -> BTreeMap<&str, &str> {
 /// into an uppercase ASCII alphanumeric symbol suffix (`"YES"`, `"LONG"`,
 /// `"NOP"`, `"NOPWIN"`).
 fn resolve_outcome_side_label(raw_name: &str, description: &str) -> Result<String, String> {
-    let stripped = raw_name.strip_prefix("template:").unwrap_or(raw_name).trim();
+    let stripped = raw_name
+        .strip_prefix("template:")
+        .unwrap_or(raw_name)
+        .trim();
     if !stripped.contains('{') && !stripped.contains('}') {
         return symbol_part(stripped);
     }
@@ -936,7 +939,16 @@ mod tests {
         assert_eq!(parse_outcome_coin("#1").unwrap(), (0, 1));
         assert_eq!(parse_outcome_coin("#538920").unwrap(), (53892, 0));
         assert_eq!(parse_outcome_coin("#538921").unwrap(), (53892, 1));
-        for bad in ["#538922", "#", "538920", "#0538920", "#00", "#01", "#abc", "#99999999999"] {
+        for bad in [
+            "#538922",
+            "#",
+            "538920",
+            "#0538920",
+            "#00",
+            "#01",
+            "#abc",
+            "#99999999999",
+        ] {
             assert!(parse_outcome_coin(bad).is_err(), "{bad}");
         }
 
@@ -1041,7 +1053,9 @@ mod tests {
 
     #[test]
     fn an_unlisted_coin_is_refused() {
-        for coin in ["NOPE", "xyz:NOPE", "@9999", "abc:TSLA", "#999990", "#538922", "#0538920"] {
+        for coin in [
+            "NOPE", "xyz:NOPE", "@9999", "abc:TSLA", "#999990", "#538922", "#0538920",
+        ] {
             assert!(instruments(&[coin]).is_err(), "{coin}");
         }
     }

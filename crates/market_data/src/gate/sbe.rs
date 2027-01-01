@@ -311,8 +311,7 @@ fn parse_spot_trade(cursor: &mut Cursor<'_>, block_length: usize) -> Result<Pars
     } else if create_time != 0 {
         timestamp_to_ns(create_time, "spotTrade.createTime")?
     } else {
-        event_timestamp_ns
-            .ok_or_else(|| anyhow!("Gate SBE spot trade missing timestamp fields"))?
+        event_timestamp_ns.ok_or_else(|| anyhow!("Gate SBE spot trade missing timestamp fields"))?
     };
 
     Ok(ParsedMessage::Trades(vec![ParsedTrade {
@@ -735,7 +734,10 @@ mod tests {
         assert_eq!(trades[0].size, 0.000417);
         assert_eq!(trades[0].trade_id, "241121588");
         assert_eq!(trades[0].timestamp_ns, 1_797_126_676_060_333_000);
-        assert_eq!(trades[0].event_timestamp_ns, Some(1_797_126_676_060_637_000));
+        assert_eq!(
+            trades[0].event_timestamp_ns,
+            Some(1_797_126_676_060_637_000)
+        );
 
         // Schema v2 adds tradeMode (blockLength=61) plus stock/money varStrings.
         let v2 = encode_spot_trade(
@@ -792,7 +794,10 @@ mod tests {
         assert_eq!(trades[0].size, 1.0);
         assert_eq!(trades[0].trade_id, "938279659");
         assert_eq!(trades[0].timestamp_ns, 1_797_126_705_204_291_000);
-        assert_eq!(trades[0].event_timestamp_ns, Some(1_797_126_705_308_000_000));
+        assert_eq!(
+            trades[0].event_timestamp_ns,
+            Some(1_797_126_705_308_000_000)
+        );
 
         assert_eq!(trades[1].side, Side::Sell);
         assert_eq!(trades[1].price, 47802.9);
@@ -811,7 +816,10 @@ mod tests {
         unknown.extend_from_slice(&1u16.to_le_bytes());
         unknown.extend_from_slice(&1u16.to_le_bytes());
         unknown.extend_from_slice(&1u16.to_le_bytes());
-        assert_eq!(parse_binary("spot", &unknown).unwrap(), ParsedMessage::Control);
+        assert_eq!(
+            parse_binary("spot", &unknown).unwrap(),
+            ParsedMessage::Control
+        );
     }
 
     #[test]
@@ -934,7 +942,20 @@ mod tests {
 
         // OBU: both timestamps 0 -> error; negative timestamps -> error.
         let obu_zero = encode_obu(
-            1, 1, 0, EVENT_UPDATE, 0, true, 0, 10, -3, -8, &[], &[], "spot.obu", "ob.BTC_USDT.50",
+            1,
+            1,
+            0,
+            EVENT_UPDATE,
+            0,
+            true,
+            0,
+            10,
+            -3,
+            -8,
+            &[],
+            &[],
+            "spot.obu",
+            "ob.BTC_USDT.50",
         );
         assert!(parse_binary("spot", &obu_zero).is_err());
         let obu_neg_t = encode_obu(
@@ -1079,7 +1100,10 @@ mod tests {
             "ob.BTC_USDT.50",
         );
         for cut in 0..valid_obu.len() {
-            assert!(parse_binary("spot", &valid_obu[..cut]).is_err(), "cut={cut}");
+            assert!(
+                parse_binary("spot", &valid_obu[..cut]).is_err(),
+                "cut={cut}"
+            );
         }
 
         // Inflated numInGroup rejected before allocating huge Vec.
@@ -1191,7 +1215,13 @@ mod tests {
         let ParsedMessage::Obu(obu) = parse_binary("spot", &buf).unwrap() else {
             panic!("expected OBU");
         };
-        assert_eq!(obu.bids, vec![Level { price: 47819.7, size: 0.000263 }]);
+        assert_eq!(
+            obu.bids,
+            vec![Level {
+                price: 47819.7,
+                size: 0.000263
+            }]
+        );
 
         // Futures trades with 4 extra root bytes and 4 extra bytes per trade entry.
         let mut fbuf = Vec::new();
@@ -1226,26 +1256,83 @@ mod tests {
 
         // Non-Update/All event and unknown channel return Control.
         let sub_event = encode_obu(
-            1, 1, 1_797_126_654_052_116, 0, 1_797_126_654_049_134, true, 0, 10, -3, -8, &[], &[],
-            "spot.obu", "ob.BTC_USDT.50",
+            1,
+            1,
+            1_797_126_654_052_116,
+            0,
+            1_797_126_654_049_134,
+            true,
+            0,
+            10,
+            -3,
+            -8,
+            &[],
+            &[],
+            "spot.obu",
+            "ob.BTC_USDT.50",
         );
-        assert_eq!(parse_binary("spot", &sub_event).unwrap(), ParsedMessage::Control);
+        assert_eq!(
+            parse_binary("spot", &sub_event).unwrap(),
+            ParsedMessage::Control
+        );
 
         let other_ch = encode_obu(
-            1, 1, 1_797_126_654_052_116, EVENT_UPDATE, 1_797_126_654_049_134, true, 0, 10, -3, -8,
-            &[], &[], "spot.rpi_obu", "ob.BTC_USDT.50",
+            1,
+            1,
+            1_797_126_654_052_116,
+            EVENT_UPDATE,
+            1_797_126_654_049_134,
+            true,
+            0,
+            10,
+            -3,
+            -8,
+            &[],
+            &[],
+            "spot.rpi_obu",
+            "ob.BTC_USDT.50",
         );
-        assert_eq!(parse_binary("spot", &other_ch).unwrap(), ParsedMessage::Control);
+        assert_eq!(
+            parse_binary("spot", &other_ch).unwrap(),
+            ParsedMessage::Control
+        );
 
         let other_spot_tr = encode_spot_trade(
-            1, 1, 1_797_126_676_060_637, EVENT_UPDATE, -3, -8, 1, 1_797_126_676,
-            1_797_126_676_060_333, 1, 47_815_200, 41_700, None, "spot.trades_v2", "BTC_USDT",
+            1,
+            1,
+            1_797_126_676_060_637,
+            EVENT_UPDATE,
+            -3,
+            -8,
+            1,
+            1_797_126_676,
+            1_797_126_676_060_333,
+            1,
+            47_815_200,
+            41_700,
+            None,
+            "spot.trades_v2",
+            "BTC_USDT",
         );
-        assert_eq!(parse_binary("spot", &other_spot_tr).unwrap(), ParsedMessage::Control);
+        assert_eq!(
+            parse_binary("spot", &other_spot_tr).unwrap(),
+            ParsedMessage::Control
+        );
 
         let other_fut_tr = encode_futures_trades(
-            1, 1, 1_797_126_705_308_000, EVENT_UPDATE, -3, -2, &[], "futures.other", "BTC_USDT",
+            1,
+            1,
+            1_797_126_705_308_000,
+            EVENT_UPDATE,
+            -3,
+            -2,
+            &[],
+            "futures.other",
+            "BTC_USDT",
         );
-        assert_eq!(parse_binary("perp", &other_fut_tr).unwrap(), ParsedMessage::Control);
+        assert_eq!(
+            parse_binary("perp", &other_fut_tr).unwrap(),
+            ParsedMessage::Control
+        );
     }
 }
