@@ -1318,6 +1318,18 @@ impl LevelBook {
         self.aggressed.clear();
     }
 
+    pub(super) fn clear_aggressed_on(&mut self, side: Side) {
+        self.aggressed.retain(|key, _| key.side() != side);
+    }
+
+    pub(super) fn aggressed_on(&self, side: Side) -> f64 {
+        self.aggressed
+            .iter()
+            .filter(|(key, _)| key.side() == side)
+            .map(|(_, taken)| taken)
+            .sum()
+    }
+
     /// A fee change alters gross base per unit of curve liquidity on bids.
     /// Preserve the net base already consumed before capping to new depth.
     pub(super) fn rescale_clmm_bid(&mut self, key: LevelKey, old: Option<u32>, new: Option<u32>) {

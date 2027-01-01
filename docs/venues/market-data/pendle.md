@@ -129,6 +129,17 @@ changes nothing: what was taken stays taken.
   pool's total reserves, so on 6,000 random later swaps the price was off by
   0.25 bp of the asset at the median and 1.7 bp at the 95th percentile. The
   remaining levels alone were off by 9.4 and 36.5 bp.
+- **Trading back.** On chain, selling tokens back refills the pool, unlike
+  selling into the bids of an order book. So a sale first gives back what our
+  purchases still hold of the asks, starting where the last one ended, then
+  takes the drawn bids. Buying after selling works the same way. The whole
+  swap pays the price at its end: with `c` bought before, a sale of `q < c`
+  gets `q * P(c - q) / f^2` on `PT`, where `f` is the pool's fee factor, read
+  from the gap between the two drawn sides. A `YT` price is 1 minus the `PT`
+  price. Repeated round trips therefore do not exhaust the pool. When fees
+  hide the asks, the sale pays the price at the drawn pool instead, which is
+  lower. On 40 live pools on 1 January 2027, selling back `YT` worth 2% of
+  the pool's `PT` was 0.003% off the contract at the median, 0.027% at worst.
 - **Time, index and fee changes.** Keep `C` unchanged. A redraw can move
   prices, merge levels or hide the entire book. Restoring visibility alone
   cannot restore consumed tokens.

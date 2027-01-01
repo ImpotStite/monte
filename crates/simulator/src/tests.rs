@@ -5417,7 +5417,8 @@ fn pendle_amm_ioc_walks_fee_inclusive_levels_and_rejects_passive_orders() {
         );
     }
 
-    // Public trades on Pendle AMM are a no-op; IOC sell still walks bid levels.
+    // Public trades on Pendle AMM are a no-op. An IOC sell moves the pool back
+    // through what the buys took, so it gets more than the drawn bid.
     simulator.on_trade_update(
         &InstrumentId::from(instrument),
         &TradeUpdate::new(4, Side::Sell, 0.9942, 50.0),
@@ -5452,7 +5453,7 @@ fn pendle_amm_ioc_walks_fee_inclusive_levels_and_rejects_passive_orders() {
                 fee_quote,
                 ..
             } if *internal_order_id == ioc_sell
-                && (*price - 0.9942).abs() < 1e-12
+                && *price > 0.9942 && *price < 0.9947
                 && (*quantity - 50.0).abs() < 1e-9
                 && *fee_quote == 0.0
         )),

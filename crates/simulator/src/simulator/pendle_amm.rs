@@ -17,7 +17,7 @@
 
 use super::pendle_lob::{PendleLobKind, parse_pendle_instrument};
 use super::{LevelBook, LevelKey};
-use crate::util::{QTY_EPSILON, limit_price_crosses_resting, side_rank};
+use crate::util::{QTY_EPSILON, limit_price_crosses_resting, opposite_side, side_rank};
 use monte_core::{InstrumentId, Side, Timestamp};
 use monte_feed::BookUpdate;
 use std::{collections::BTreeSet, ops::Range};
@@ -199,11 +199,46 @@ pub(super) enum CurveChange {
     Swap { asks_taken: f64 },
 }
 
+/// Average price of the first `quantity` tokens drawn on `side`, capped at the
+/// drawn depth. At zero, it extends the line through the averages at the end
+/// of the first two levels.
+fn average_price(book: &LevelBook, side: Side, quantity: f64) -> Option<f64> {
+    let mut levels = book.curve_levels(side).filter(|(_, qty)| *qty > 0.0);
+    if quantity <= QTY_EPSILON {
+        let (first, size) = levels.next()?;
+        let slope = levels.next().map_or(0.0, |(second, next)| {
+            (second.price() - first.price()) / (size + next)
+        });
+        return Some(first.price() - slope * size);
+    }
+    let (mut depth, mut cost) = (0.0, 0.0);
+    for (key, size) in levels {
+        let taken = size.min(quantity - depth);
+        depth += taken;
+        cost += taken * key.price();
+        if depth >= quantity {
+            break;
+        }
+    }
+    (depth > 0.0).then(|| cost / depth)
+}
+
 /// What one swap has taken so far.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct SwapProgress {
     quantity: f64,
     cost: f64,
+    /// What this swap has given back of our earlier swaps the other way.
+    returned: f64,
+}
+
+/// The next part of a swap.
+pub(super) struct SwapStep {
+    /// The level it takes, or `None` when it gives back tokens that earlier
+    /// swaps the other way had moved.
+    pub(super) level: Option<LevelKey>,
+    pub(super) quantity: f64,
+    pub(super) price: f64,
 }
 
 impl SwapProgress {
@@ -214,17 +249,22 @@ impl SwapProgress {
     /// its end, so a swap of `q` after `c` already taken costs `q * P(c + q)`,
     /// where `P(x)` is the average price of the first `x` tokens. Walking the
     /// remaining levels instead would charge `c * (P(c + q) - P(c))` too much.
-    pub(super) fn next_level(
+    ///
+    /// `opposite` is what our swaps the other way still hold. This swap moves
+    /// the pool back through it before it reaches the drawn levels.
+    pub(super) fn next_step(
         &mut self,
+        kind: PendleLobKind,
         book: &LevelBook,
         side: Side,
         limit: f64,
         remaining: f64,
-    ) -> Option<(LevelKey, f64, f64)> {
-        let resting = match side {
-            Side::Buy => Side::Sell,
-            Side::Sell => Side::Buy,
-        };
+        opposite: f64,
+    ) -> Option<SwapStep> {
+        let resting = opposite_side(side);
+        if opposite > QTY_EPSILON {
+            return self.give_back(kind, book, side, limit, remaining, opposite);
+        }
         let (mut start, mut cost) = (0.0, 0.0);
         for (key, size) in book.curve_levels(resting) {
             let taken = book.aggressed_at(key);
@@ -242,11 +282,19 @@ impl SwapProgress {
             if !limit_price_crosses_resting(side, limit, level) {
                 return None;
             }
-            // Nothing was taken before this swap, so the level price is exact.
-            let price = if end - total <= QTY_EPSILON {
+            let average = (cost + (end - start) * level) / end;
+            let price = if self.returned > 0.0 {
+                // The whole swap pays the price at its end, so the part that
+                // gave tokens back gets worse as the swap goes further.
+                let price = (total * average - self.cost) / quantity;
+                if !(price > 0.0 && limit_price_crosses_resting(side, limit, price)) {
+                    return None;
+                }
+                price
+            } else if end - total <= QTY_EPSILON {
+                // Nothing was taken before this swap, so the level price is exact.
                 level
             } else {
-                let average = (cost + (end - start) * level) / end;
                 let price = (total * average - self.cost) / quantity;
                 match side {
                     Side::Buy => price.min(level),
@@ -255,9 +303,66 @@ impl SwapProgress {
             };
             self.quantity = total;
             self.cost += quantity * price;
-            return Some((key, quantity, price));
+            return Some(SwapStep {
+                level: Some(key),
+                quantity,
+                price,
+            });
         }
         None
+    }
+
+    /// Move the pool back towards where it is drawn. The price there is the
+    /// one our earlier swaps paid, with the pool's fee on the other side.
+    fn give_back(
+        &mut self,
+        kind: PendleLobKind,
+        book: &LevelBook,
+        side: Side,
+        limit: f64,
+        remaining: f64,
+        opposite: f64,
+    ) -> Option<SwapStep> {
+        let resting = opposite_side(side);
+        // Stop at each boundary of the levels our earlier swaps took, so a
+        // limit can fill part of the way.
+        let mut boundary = 0.0;
+        for (_, size) in book.curve_levels(side) {
+            if boundary + size >= opposite - QTY_EPSILON {
+                break;
+            }
+            boundary += size;
+        }
+        let quantity = (opposite - boundary).min(remaining);
+        let end = opposite - quantity;
+        let pt = |price: f64| match kind {
+            PendleLobKind::Pt => price,
+            PendleLobKind::Yt => 1.0 - price,
+        };
+        // Without a drawn side to read the fee from, this is the price at the
+        // drawn pool, which is worse for us than the one further along.
+        let drawn = average_price(book, resting, 0.0)?;
+        let average = match (
+            average_price(book, side, 0.0),
+            average_price(book, side, end),
+        ) {
+            // Both sides charge the same fee factor on PT, at any point.
+            (Some(origin), Some(there)) => pt(pt(there) * pt(drawn) / pt(origin)),
+            _ => drawn,
+        };
+        let total = self.quantity + quantity;
+        let price = (total * average - self.cost) / quantity;
+        if !(price > 0.0 && price < 1.0 && limit_price_crosses_resting(side, limit, price)) {
+            return None;
+        }
+        self.quantity = total;
+        self.cost += quantity * price;
+        self.returned += quantity;
+        Some(SwapStep {
+            level: None,
+            quantity,
+            price,
+        })
     }
 }
 
@@ -286,17 +391,8 @@ impl PendleAmmState {
         change: CurveChange,
     ) {
         for side in [Side::Buy, Side::Sell] {
+            self.capture(book, side);
             let curve = &mut self.sides[side_rank(side) as usize];
-            if curve.consumed.is_empty() && book.has_aggressed() {
-                let mut start = 0.0;
-                for (key, qty) in book.curve_levels(side) {
-                    let taken = book.aggressed_at(key);
-                    if taken > QTY_EPSILON {
-                        curve.consumed.push(start..start + taken);
-                    }
-                    start += qty;
-                }
-            }
             // A fee change can hide a boundary before the first simulated fill.
             curve.remember_slices(book.curve_levels(side).map(|(_, qty)| qty));
             match change {
@@ -312,37 +408,85 @@ impl PendleAmmState {
         book.apply_changes_at(timestamp, changes, None, |_, _, _| {});
         self.last_book_ts = book.has_levels().then_some(pricing_ts);
         for side in [Side::Buy, Side::Sell] {
-            let mut ranges = self.sides[side_rank(side) as usize].consumed.as_slice();
-            if ranges.is_empty() {
-                continue;
-            }
+            self.project(book, side);
+        }
+    }
+
+    /// Read the consumed ranges of `side` from the levels, unless a reprice
+    /// already did.
+    fn capture(&mut self, book: &LevelBook, side: Side) {
+        let consumed = &mut self.sides[side_rank(side) as usize].consumed;
+        if consumed.is_empty() && book.has_aggressed() {
             let mut start = 0.0;
-            let mut projected = Vec::new();
             for (key, qty) in book.curve_levels(side) {
-                let end = start + qty;
-                let mut taken = 0.0;
-                while let Some(range) = ranges.first() {
-                    if range.start >= end {
-                        break;
-                    }
-                    taken += range.end.min(end) - range.start.max(start);
-                    if range.end > end {
-                        break;
-                    }
-                    ranges = &ranges[1..];
-                }
+                let taken = book.aggressed_at(key);
                 if taken > QTY_EPSILON {
-                    projected.push((key, taken.min(qty)));
+                    consumed.push(start..start + taken);
                 }
-                if ranges.is_empty() {
-                    break;
-                }
-                start = end;
-            }
-            for (key, taken) in projected {
-                book.aggress(key, taken);
+                start += qty;
             }
         }
+    }
+
+    /// Mark the consumed ranges of `side` on its levels, which hold no mark.
+    fn project(&self, book: &mut LevelBook, side: Side) {
+        let mut ranges = self.sides[side_rank(side) as usize].consumed.as_slice();
+        if ranges.is_empty() {
+            return;
+        }
+        let mut start = 0.0;
+        let mut projected = Vec::new();
+        for (key, qty) in book.curve_levels(side) {
+            let end = start + qty;
+            let mut taken = 0.0;
+            while let Some(range) = ranges.first() {
+                if range.start >= end {
+                    break;
+                }
+                taken += range.end.min(end) - range.start.max(start);
+                if range.end > end {
+                    break;
+                }
+                ranges = &ranges[1..];
+            }
+            if taken > QTY_EPSILON {
+                projected.push((key, taken.min(qty)));
+            }
+            if ranges.is_empty() {
+                break;
+            }
+            start = end;
+        }
+        for (key, taken) in projected {
+            book.aggress(key, taken);
+        }
+    }
+
+    /// What our swaps still hold of `side`, including what fees hide.
+    pub(super) fn consumed(&self, book: &LevelBook, side: Side) -> f64 {
+        let ranges = &self.sides[side_rank(side) as usize].consumed;
+        if ranges.is_empty() {
+            return book.aggressed_on(side);
+        }
+        ranges.iter().map(|range| range.end - range.start).sum()
+    }
+
+    /// A swap the other way put `quantity` back on `side`, where the pool
+    /// stood last: the far end of what we had taken.
+    pub(super) fn give_back(&mut self, book: &mut LevelBook, side: Side, mut quantity: f64) {
+        self.capture(book, side);
+        let consumed = &mut self.sides[side_rank(side) as usize].consumed;
+        while let Some(last) = consumed.last_mut() {
+            let size = last.end - last.start;
+            if size > quantity + QTY_EPSILON {
+                last.end -= quantity;
+                break;
+            }
+            quantity -= size;
+            consumed.pop();
+        }
+        book.clear_aggressed_on(side);
+        self.project(book, side);
     }
 
     /// Between reprices an IOC takes the earliest available units, filling

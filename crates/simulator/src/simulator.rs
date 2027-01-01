@@ -2086,12 +2086,24 @@ impl OrderBookExchangeSimulator {
                         )
                     },
                 ),
-                QueueModel::PendleAmm(_) => amm_swap
-                    .next_level(&self.level_book, side, limit_price, remaining_size)
-                    .map(|(key, quantity, price)| {
-                        self.level_book.aggress(key, quantity);
-                        self.pendle_amm.record_fill(key.side(), quantity);
-                        (quantity, price)
+                QueueModel::PendleAmm(model) => amm_swap
+                    .next_step(
+                        model.kind,
+                        &self.level_book,
+                        side,
+                        limit_price,
+                        remaining_size,
+                        self.pendle_amm.consumed(&self.level_book, side),
+                    )
+                    .map(|step| {
+                        if let Some(key) = step.level {
+                            self.level_book.aggress(key, step.quantity);
+                            self.pendle_amm.record_fill(key.side(), step.quantity);
+                        } else {
+                            self.pendle_amm
+                                .give_back(&mut self.level_book, side, step.quantity);
+                        }
+                        (step.quantity, step.price)
                     }),
                 QueueModel::Levels(_) => {
                     self.level_book
