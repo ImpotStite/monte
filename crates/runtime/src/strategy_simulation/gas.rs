@@ -325,9 +325,8 @@ impl GasSpec {
 }
 
 /// Every `gas` entry, checked against the simulated instruments and the run's
-/// `start_ns`. `base_asset`
-/// gives an instrument's recorded base asset, which must be MON for its own
-/// mark to price MON.
+/// `start_ns`. `base_asset` gives an instrument's recorded base asset, which
+/// must be MON for its own mark to price MON.
 pub(crate) fn resolve_gas(
     simulated: &BTreeSet<&InstrumentId>,
     specs: &BTreeMap<InstrumentId, GasSpec>,
