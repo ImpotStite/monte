@@ -37,6 +37,7 @@ errors](#what-does-not-make-a-feed-invalid).
     - [Silent feeds](#silent-feeds)
   - [Crossed](#crossed)
   - [Gapped](#gapped)
+- [A market that matured](#a-market-that-matured)
 - [A book the strategy does not need](#a-book-the-strategy-does-not-need)
 - [Where validity shows](#where-validity-shows)
 - [What does not make a feed invalid](#what-does-not-make-a-feed-invalid)
@@ -495,6 +496,27 @@ recorder, then fills in the rest.
 
 Through NATS, a recorder restart leaves orders resting, because the strategy
 never stops listening and misses nothing the new run sends.
+
+## A market that matured
+
+A Pendle market ends at the maturity in its instrument ID, midnight UTC. Its
+order book then sends nothing and its AMM book empties. Neither is a fault, so
+from maturity on the feed blocks no strategy, live or in replay, whatever state
+it was in. An Actor on another market keeps trading.
+
+An Actor that depends on the matured market stops:
+
+- One that trades it sends no more orders. The simulator ends the orders that
+  rest there.
+- One that trades another market, with a valuation, edge or order reference that
+  reads the matured one, cancels its orders and sends no more. That market's
+  last price says nothing about another one.
+
+In replay, Signals and PnL marks keep the last book before maturity, and the
+strategy ignores what the archive records after it. With
+[`include_yield`](../venues/market-data/pendle.md#yield-and-maturity), the PnL
+mark is the redemption value instead. A feed first heard after its maturity gets
+no such treatment: it blocks the strategy like any other feed.
 
 ## A book the strategy does not need
 

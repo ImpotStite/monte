@@ -102,6 +102,14 @@ impl ReplayFeedSilence {
         }
     }
 
+    /// Whether `packet` comes from a market that has matured since its feed was
+    /// first heard. Strategies take no more from it, such as the emptied book
+    /// a `PENDLE` archive goes on recording.
+    pub(crate) fn has_ended(&self, packet: &MarketDataPacket) -> bool {
+        self.silence
+            .has_ended(packet.instrument(), packet.timestamp())
+    }
+
     /// Account for `packet` before the engine applies it. Returns whether it
     /// ended its feed's hold.
     pub(crate) fn heard(
@@ -224,7 +232,8 @@ impl ReplayFeedSilence {
         released
     }
 
-    /// When the next feed outlasts its limit, or a snapshot ends a hold.
+    /// When the next feed outlasts its limit or matures, or a snapshot ends a
+    /// hold.
     pub(crate) fn next_check_ns(&self) -> Option<Timestamp> {
         self.silence
             .next_check_ns()
@@ -235,15 +244,31 @@ impl ReplayFeedSilence {
             .map(|check_ns| check_ns.max(self.now_ns))
     }
 
-    /// Whether a check at `now_ns` would hold or release a feed that `reads`
+    /// Whether a check at `now_ns` would hold, release or end a feed that `reads`
     /// accepts.
     pub(crate) fn is_due(&self, now_ns: Timestamp, reads: impl Fn(&InstrumentId) -> bool) -> bool {
         self.silence.newly_silent(now_ns).any(&reads)
+            || self.silence.newly_matured(now_ns).any(&reads)
             || self.held_since.iter().any(|(instrument, &since_ns)| {
                 self.snapshot_feeds.contains_key(instrument)
                     && next_snapshot_ns(since_ns) <= now_ns
                     && reads(instrument)
             })
+    }
+
+    /// End each feed whose instrument has matured by `now_ns`, and the hold on
+    /// it, and return those feeds.
+    pub(crate) fn end_matured(
+        &mut self,
+        market_data: &mut MarketDataEngine,
+        now_ns: Timestamp,
+    ) -> Vec<InstrumentId> {
+        let ended = self.silence.end_matured(market_data, now_ns);
+        for instrument in &ended {
+            self.snapshot_feeds.remove(instrument);
+            self.end_hold(instrument, now_ns);
+        }
+        ended
     }
 
     /// Mark stale each feed that has outlasted its limit by `now_ns`, and
@@ -340,7 +365,7 @@ mod tests {
         external: &[&str],
         start_ns: u64,
     ) -> (MarketDataEngine, ReplayFeedSilence) {
-        let instruments = [FAST, SLOW, ONCHAIN].map(InstrumentId::from);
+        let instruments = [FAST, SLOW, ONCHAIN, MATURING].map(InstrumentId::from);
         let limits: BTreeMap<_, _> = limits.iter().copied().collect();
         let limits_ns = instruments
             .iter()
@@ -573,5 +598,64 @@ mod tests {
         silence.heard(&mut engine, &book(SLOW, 10 * SECOND));
         silence.heard(&mut engine, &book(FAST, 100 * SECOND));
         assert_eq!(silence.next_check_ns(), Some(100 * SECOND));
+    }
+
+    const MATURING: &str = "PENDLELOB.143.PT_AAA_14JAN2027_AAAAAA";
+    const MATURITY: u64 = 1_799_884_800 * SECOND;
+
+    /// A matured market sends nothing more. That is not an outage.
+    #[test]
+    fn a_matured_feed_is_never_silent() {
+        let lob = InstrumentId::from(MATURING);
+        let (mut engine, mut silence) = setup(&[], 0);
+        silence.heard(&mut engine, &book(MATURING, MATURITY - 5 * SECOND));
+        silence.heard(&mut engine, &book(SLOW, MATURITY - 5 * SECOND));
+        assert_eq!(silence.next_check_ns(), Some(MATURITY));
+        assert!(!silence.is_due(MATURITY - 1, |_| true));
+        assert!(silence.is_due(MATURITY, |id| *id == lob));
+        assert!(!silence.is_due(MATURITY, |id| id.as_str() == SLOW));
+        assert_eq!(
+            silence.end_matured(&mut engine, MATURITY),
+            std::slice::from_ref(&lob)
+        );
+        assert!(engine.feed_is_matured(&lob) && !engine.feed_is_valid(&lob));
+        // Only the other feed can still go silent.
+        let silent = MATURITY + 25 * SECOND + 1;
+        assert_eq!(silence.next_check_ns(), Some(silent));
+        assert_eq!(
+            silence.hold_silent(&mut engine, silent),
+            [InstrumentId::from(SLOW)]
+        );
+        assert!(!engine.feed_is_stale(&lob));
+        assert!(silence.has_ended(&book(MATURING, MATURITY)));
+        assert!(!silence.has_ended(&book(MATURING, MATURITY - 1)));
+        assert!(!silence.has_ended(&book(SLOW, silent)));
+    }
+
+    /// A feed that goes quiet before maturity is held, until maturity.
+    #[test]
+    fn maturity_ends_a_hold() {
+        let lob = InstrumentId::from(MATURING);
+        let (mut engine, mut silence) = setup(&[], 0);
+        silence.heard(&mut engine, &book(MATURING, MATURITY - 40 * SECOND));
+        let silent = MATURITY - 10 * SECOND + 1;
+        assert_eq!(silence.hold_silent(&mut engine, silent).len(), 1);
+        assert_eq!(silence.next_check_ns(), Some(MATURITY));
+        assert_eq!(silence.end_matured(&mut engine, MATURITY).len(), 1);
+        silence.finish(MATURITY + 100 * SECOND);
+        let held = silence.stats(|_| true)[&lob];
+        assert_eq!(held.holds, 1);
+        assert!((held.held_seconds - 10.0).abs() < 1e-6, "{held:?}");
+    }
+
+    /// A feed first heard after its maturity was never of use: nothing says
+    /// that its market is the one meant.
+    #[test]
+    fn a_feed_first_heard_after_maturity_is_not_ended() {
+        let (mut engine, mut silence) = setup(&[], 0);
+        silence.heard(&mut engine, &book(MATURING, MATURITY));
+        assert!(!silence.has_ended(&book(MATURING, MATURITY + 1)));
+        assert_eq!(silence.next_check_ns(), Some(MATURITY + 30 * SECOND + 1));
+        assert!(silence.end_matured(&mut engine, MATURITY + 1).is_empty());
     }
 }

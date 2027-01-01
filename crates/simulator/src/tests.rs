@@ -7345,6 +7345,60 @@ fn pendle_lob_small_levels_do_not_hold_the_clock_across_refreshes() {
     );
 }
 
+/// The contract fills no order of a matured market, so maturity ends the one
+/// resting, with no packet to say so.
+#[test]
+fn pendle_lob_maturity_ends_a_resting_order() {
+    let maturity = PENDLE_EXPIRY * SEC;
+    let mut sim = pendle_simulator(PENDLE_YT);
+    let start = PENDLE_EXPIRY - 60;
+    let bids = vec![pendle_yt_level(0.07, start, 5_000.0)];
+    let asks = vec![pendle_yt_level(0.09, start, 5_000.0)];
+    pendle_image(&mut sim, start, bids, asks);
+    let bid = pendle_yt_price(0.071, start);
+    pendle_rest(&mut sim, start + 1, Side::Buy, bid);
+    assert_eq!(sim.next_work_timestamp(), Some(maturity));
+
+    sim.advance_to(maturity - 1);
+    assert_eq!(sim.poll_order_events(), []);
+    sim.advance_to(maturity);
+    let events = sim.poll_order_events();
+    assert!(
+        matches!(&events[..], [OrderEvent::Expired { timestamp, .. }] if *timestamp == maturity),
+        "{events:?}"
+    );
+    assert_eq!(sim.next_work_timestamp(), None);
+    let log = sim.order_log();
+    assert_eq!(
+        log.last().unwrap().reason.as_deref(),
+        Some("market_matured")
+    );
+}
+
+/// An order sent before maturity can arrive after it. It ends at once, rather
+/// than staying open on a market that can no longer fill it.
+#[test]
+fn pendle_lob_an_order_that_arrives_after_maturity_ends_at_once() {
+    let mut sim =
+        OrderBookExchangeSimulator::new(PENDLE_YT, OrderBookExchangeSimulatorConfig::new(5_000, 0));
+    let sent = PENDLE_EXPIRY - 2;
+    let bids = vec![pendle_yt_level(0.07, sent, 5_000.0)];
+    let asks = vec![pendle_yt_level(0.09, sent, 5_000.0)];
+    pendle_image(&mut sim, sent, bids, asks);
+    pendle_rest(&mut sim, sent, Side::Buy, 1e-6);
+    sim.advance_to((sent + 10) * SEC);
+    let events = sim.poll_order_events();
+    let arrival = (sent + 5) * SEC;
+    assert!(
+        matches!(
+            &events[..],
+            [OrderEvent::Accepted { .. }, OrderEvent::Expired { timestamp, .. }]
+                if *timestamp == arrival
+        ),
+        "{events:?}"
+    );
+}
+
 /// The price of a tiny level is rounded so much that any print fitted it. A
 /// taker who bought from a hidden, cheaper maker then filled our ask.
 #[test]

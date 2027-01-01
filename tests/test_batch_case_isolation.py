@@ -278,6 +278,109 @@ class BatchCaseIsolationTest(unittest.TestCase):
         prices = [float(row["price"]) for row in rows if row["action_type"] == "submit"]
         self.assertEqual(prices, [79_984, 80_016, 79_920, 80_080], rows)
 
+    def test_cases_match_their_solo_runs_when_a_market_matures(self) -> None:
+        """A Pendle market matures 20 seconds in. `lob` then sends nothing, and
+        `amm` only an empty book. Neither stops a Quoter on another market,
+        unless they price it."""
+        traded = "BYBIT.BTCUSDTP"
+        lob = "PENDLELOB.1.PT_AAA_27OCT2026_AAAAAA"
+        amm = "PENDLE.1.PT_AAA_27OCT2026_AAAAAA"
+        maturity = 1_793_059_200 * SECOND
+        start, end = maturity - 20 * SECOND, maturity + 60 * SECOND
+        init = start - 10 * SECOND
+
+        def other(i: int) -> dict[str, Any]:
+            return _book_snapshot([(79_000 + 20 * i, 1)], [(81_000 + 20 * i, 1)])
+
+        def pendle(i: int) -> dict[str, Any]:
+            bid = 0.98 + 0.0001 * (i % 7)
+            return _book_snapshot([(bid, 1_000)], [(bid + 0.001, 1_000)])
+
+        rows = {
+            traded: [other(i) for i in range(91)],
+            lob: [pendle(i) for i in range(30)],
+            amm: [pendle(i) for i in range(30)] + [_book_snapshot([], [])] * 61,
+        }
+        external = {"archive_source": "external"}
+
+        def case(valuation: Signal, *reads: str) -> Strategy:
+            instruments = (traded, *reads)
+            return strategy(
+                valuation,
+                traded,
+                0.001,
+                feed_settings={instrument: external for instrument in instruments},
+                pnl_mark_signal={i: Midpoint(i) for i in instruments},
+            )
+
+        own = Midpoint(traded)
+        cases = {
+            "alone": case(own),
+            "reads_lob": case(own, lob),
+            "reads_amm": case(own, amm),
+            "priced_by_lob": case(Expression("81000 * s0", [Midpoint(lob)]), lob),
+            "priced_by_amm": case(Expression("81000 * s0", [Midpoint(amm)]), amm),
+        }
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for instrument, payloads in rows.items():
+                venue, symbol = instrument.split(".", 1)
+                for day in ("2026/10/26", "2026/10/27"):
+                    path = root / f"external/{venue}/{symbol}/default/{day}".lower()
+                    packets = [
+                        _canonical_row(at, venue, instrument, "default", i, [payload])
+                        for i, payload in enumerate(payloads)
+                        if (at := init + i * SECOND + 1) // (86_400 * SECOND)
+                        == maturity // (86_400 * SECOND) - (day == "2026/10/26")
+                    ]
+                    first, last = (
+                        (init, maturity)
+                        if day == "2026/10/26"
+                        else (maturity, end + SECOND)
+                    )
+                    _write_avro_ocf(path / f"{first}_{last}.avro", {}, packets)
+            settings: dict[str, Any] = dict(
+                market_data_root=root,
+                start_ns=start,
+                end_ns=end,
+                init_ns=init,
+                tick_sizes={traded: 0.1, lob: 0.0001, amm: 0.0001},
+            )
+            instruments = [traded, lob, amm]
+            self.assertEqual(
+                self.changed_by_batching(cases, instruments, **settings), {}
+            )
+            simulator = SimulatorConfig(traded, latency_model=receive_latency(50))
+            StrategySimulationBatch(
+                cases=[
+                    SimulationCase(
+                        name,
+                        case,
+                        SimulationOutput(root / name, {"actions"}),
+                        simulator=simulator,
+                    )
+                    for name, case in cases.items()
+                ],
+                instruments=instruments,
+                simulator=simulator,
+                config_json=root / "simulation.json",
+                **settings,
+            ).run(self.REPO_ROOT)
+            after = {}
+            for name in cases:
+                with (root / name / "actions.csv").open() as file:
+                    after[name] = [
+                        (row["timestamp"], row["action_type"], row["price"])
+                        for row in csv.DictReader(file)
+                        if int(row["timestamp"]) >= maturity
+                    ]
+        self.assertGreater(len(after["alone"]), 50)
+        self.assertEqual(after["reads_lob"], after["alone"])
+        self.assertEqual(after["reads_amm"], after["alone"])
+        for name in ("priced_by_lob", "priced_by_amm"):
+            actions = {(at, action) for at, action, _ in after[name]}
+            self.assertEqual(actions, {(str(maturity), "cancel")}, name)
+
     def test_an_edge_that_moves_in_cleanup_wakes_a_case_that_sat_out(self) -> None:
         """The edge takes each Coinbase price once that packet is over, and
         nothing else the first case reads moves then. The peer reads the same

@@ -32,6 +32,8 @@ struct FeedSlot {
     /// Marked by the live runtime when the feed lost messages on the way
     /// here. Replay reads whole segments and never marks it.
     gapped: bool,
+    /// Set once, when the instrument matures: its book is gone for good.
+    matured: bool,
     /// Whether the venue sends orders rather than levels. An order-by-order
     /// feed removes the resting orders a trade or a new order proves stale
     /// (`Feed::remove_stale_orders`); a level feed instead drops a level left
@@ -116,7 +118,8 @@ impl Feeds {
     /// [`Feed::is_valid_for`].
     pub fn is_valid_for_at(&self, index: FeedIndex, seed_on_scalar: bool) -> bool {
         let slot = self.slot(index);
-        !slot.stale
+        !slot.matured
+            && !slot.stale
             && !slot.gapped
             && slot.feed.is_valid_for(seed_on_scalar)
             && !slot.feed.is_crossed()
@@ -128,6 +131,10 @@ impl Feeds {
 
     pub fn is_gapped_at(&self, index: FeedIndex) -> bool {
         self.slot(index).gapped
+    }
+
+    pub fn is_matured_at(&self, index: FeedIndex) -> bool {
+        self.slot(index).matured
     }
 
     pub(crate) fn order_by_order_at(&self, index: FeedIndex) -> bool {
@@ -244,6 +251,10 @@ impl Feeds {
         std::mem::replace(&mut slot.gapped, gapped) != gapped
     }
 
+    pub(crate) fn set_matured_at(&mut self, index: FeedIndex) {
+        self.slots[index.get()].matured = true;
+    }
+
     pub(crate) fn at_mut(&mut self, index: FeedIndex) -> &mut Feed {
         &mut self.slots[index.get()].feed
     }
@@ -269,6 +280,7 @@ impl Feeds {
             feed,
             stale: false,
             gapped: false,
+            matured: false,
             order_by_order: source.is_order_by_order(),
             trades_lead_the_book: policy.trades_lead_the_book,
             trades_lead_the_book_by_sequence: policy.trades_lead_the_book_by_sequence,

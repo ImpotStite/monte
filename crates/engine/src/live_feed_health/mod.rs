@@ -575,6 +575,16 @@ struct HeardFeed {
     last_packet_order: PacketTimeOrder,
     limit_ns: u64,
     silent: bool,
+    /// When the instrument matures, unless that was before the feed was first
+    /// heard: a feed that starts after it was never of use.
+    maturity_ns: Option<u64>,
+    matured: bool,
+}
+
+impl HeardFeed {
+    fn ended_by(&self, now_ns: u64) -> bool {
+        self.maturity_ns.is_some_and(|at| at <= now_ns)
+    }
 }
 
 impl FeedSilence {
@@ -767,6 +777,8 @@ impl FeedSilence {
                 last_packet_order: PacketTimeOrder::New,
                 limit_ns,
                 silent: false,
+                maturity_ns: monte_feed::maturity_ns(instrument).filter(|&at| at > now_ns),
+                matured: false,
             },
         );
     }
@@ -809,16 +821,20 @@ impl FeedSilence {
         PacketOrderDecision::Keep
     }
 
-    /// Earliest timestamp at which a feed outlasts its silence limit, so the
-    /// live loop wakes to check.
+    /// Earliest timestamp at which a feed outlasts its silence limit or its
+    /// instrument matures, so the live loop wakes to check.
     pub fn next_check_ns(&self) -> Option<u64> {
         self.feeds
             .values()
-            .filter(|feed| !feed.silent)
-            .map(|feed| {
-                feed.last_heard_ns
-                    .saturating_add(feed.limit_ns)
-                    .saturating_add(1)
+            .flat_map(|feed| {
+                let silent_ns = (!feed.silent && !feed.matured).then(|| {
+                    feed.last_heard_ns
+                        .saturating_add(feed.limit_ns)
+                        .saturating_add(1)
+                });
+                silent_ns
+                    .into_iter()
+                    .chain(feed.maturity_ns.filter(|_| !feed.matured))
             })
             .min()
     }
@@ -828,22 +844,60 @@ impl FeedSilence {
         self.feeds
             .iter()
             .filter(move |(_, feed)| {
-                !feed.silent && now_ns.saturating_sub(feed.last_heard_ns) > feed.limit_ns
+                !feed.silent
+                    && !feed.ended_by(now_ns)
+                    && now_ns.saturating_sub(feed.last_heard_ns) > feed.limit_ns
             })
             .map(|(instrument, _)| instrument)
     }
 
+    /// The feeds [`Self::end_matured`] would end at `now_ns`.
+    pub fn newly_matured(&self, now_ns: u64) -> impl Iterator<Item = &InstrumentId> {
+        self.feeds
+            .iter()
+            .filter(move |(_, feed)| !feed.matured && feed.ended_by(now_ns))
+            .map(|(instrument, _)| instrument)
+    }
+
+    /// Whether `instrument` was heard and had matured by `now_ns`.
+    pub fn has_ended(&self, instrument: &InstrumentId, now_ns: u64) -> bool {
+        self.feeds
+            .get(instrument)
+            .is_some_and(|feed| feed.ended_by(now_ns))
+    }
+
+    /// End every feed whose instrument has matured by `now_ns`, and return
+    /// those. A matured market sends nothing more, which is no outage: its feed
+    /// is never judged silent, and stops holding the strategies that read it.
+    pub fn end_matured(
+        &mut self,
+        market_data: &mut MarketDataEngine,
+        now_ns: u64,
+    ) -> Vec<InstrumentId> {
+        let mut ended = Vec::new();
+        for (instrument, feed) in &mut self.feeds {
+            if feed.matured || !feed.ended_by(now_ns) {
+                continue;
+            }
+            feed.matured = true;
+            market_data.set_feed_matured(instrument);
+            ended.push(instrument.clone());
+        }
+        ended
+    }
+
     /// Mark stale every feed that has gone longer than its silence limit by
-    /// `now_ns`.
+    /// `now_ns`, after ending those that have matured.
     pub fn hold_silent(
         &mut self,
         market_data: &mut MarketDataEngine,
         now_ns: u64,
     ) -> Vec<SilentFeedHold> {
+        self.end_matured(market_data, now_ns);
         let mut holds = Vec::new();
         for (instrument, feed) in &mut self.feeds {
             let silence_ns = now_ns.saturating_sub(feed.last_heard_ns);
-            if feed.silent || silence_ns <= feed.limit_ns {
+            if feed.silent || feed.matured || silence_ns <= feed.limit_ns {
                 continue;
             }
             feed.silent = true;

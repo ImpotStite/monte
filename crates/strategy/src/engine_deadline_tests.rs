@@ -1,7 +1,7 @@
 use super::*;
 use crate::{DrawdownParams, RuntimeBuildOptions, StrategyState};
 use monte_core::{Side, VenueOrderId};
-use monte_engine::BookSnapshot;
+use monte_engine::{BookSnapshot, live_feed_health::FeedSilence};
 use monte_execution::OrderRequest;
 use monte_feed::{BookUpdate, FeedBookLevel};
 use monte_signals::SignalRegistry;
@@ -756,4 +756,122 @@ fn cancels_while_the_quoted_book_is_empty_each_write_an_action_record() {
     for record in &unseed_cycle.action_records {
         assert_eq!(record.bbo, monte_post_trade::BboRecord::default());
     }
+}
+
+const MATURING: &str = "PENDLELOB.143.PT_AAA_14JAN2027_AAAAAA";
+const MATURITY: Timestamp = 1_799_884_800_000_000_000;
+
+fn maturing_book(instrument: &str, timestamp: Timestamp) -> MarketDataPacket {
+    MarketDataPacket::book_snapshot(BookSnapshot::new(
+        timestamp,
+        instrument,
+        vec![FeedBookLevel::aggregate(0.98, 10_000.0)],
+        vec![FeedBookLevel::aggregate(0.99, 10_000.0)],
+    ))
+}
+
+/// One Quoter on a maturing market and two on KURU, one of them valued off
+/// the maturing market, a second before its maturity.
+fn engine_before_maturity() -> (StrategyEngine, FeedSilence) {
+    let quoter = |id: &str, valuation: &str, instrument: &str| {
+        serde_json::json!({
+            "id": id, "type": "Quoter", "valuation": valuation, "instrument": instrument,
+            "quantity": 100, "iterations_widen": 50, "iterations_max": 100,
+            "baseline_edge_bps": 2, "prop_skew_entry": 0.5, "prop_skew_exit": 0.25,
+            "prop_maintain": 0.3
+        })
+    };
+    let config = serde_json::json!({
+        "actors": [
+            quoter("Quoter:maturing", "Midpoint:maturing", MATURING),
+            quoter("Quoter:other", "Midpoint:other", "KURU1.MONUSDC"),
+            quoter("Quoter:priced_off", "Midpoint:maturing", "KURU1.MONUSDC"),
+        ],
+        "signals": [
+            {"id": "Midpoint:maturing", "type": "Midpoint", "instrument": MATURING},
+            {"id": "Midpoint:other", "type": "Midpoint", "instrument": "KURU1.MONUSDC"}
+        ],
+        "feeds": [{"instrument": MATURING}, {"instrument": "KURU1.MONUSDC"}],
+        "pnl_mark_signal": {
+            MATURING: "Midpoint:maturing",
+            "KURU1.MONUSDC": "Midpoint:other"
+        },
+        "pnl_monitor_params": {
+            "drawdown_reduce": 500,
+            "drawdown_shutdown": 1500,
+            "pnl_mark_resume_delay_seconds": 0
+        }
+    });
+    let config = StrategyConfig::from_json(&config.to_string()).unwrap();
+    let mut engine = StrategyEngine::from_config(
+        &config,
+        &RuntimeBuildOptions::new(0.0001),
+        &SignalRegistry::with_builtins(),
+    )
+    .unwrap();
+    let mut silence = FeedSilence::new(Default::default(), BTreeMap::new());
+    let mut submitted = 0;
+    for instrument in [MATURING, "KURU1.MONUSDC"] {
+        let at = MATURITY - 1_000_000_000;
+        let packet = maturing_book(instrument, at);
+        silence.heard_direct(&engine.market_data, packet.instrument(), &packet, at);
+        submitted += submits(&engine.on_market_data_packet(packet).unwrap());
+    }
+    assert_eq!(submitted, 6, "each Quoter has a bid and an ask");
+    (engine, silence)
+}
+
+fn actors_of(cycle: &StrategyEngineCycle, submits: bool) -> BTreeSet<String> {
+    (cycle.order_requests.iter())
+        .filter_map(|request| match request {
+            OrderRequest::Submit(request) if submits => Some(request.actor_id.to_string()),
+            OrderRequest::Cancel(request) if !submits => Some(request.actor_id.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A matured market ends its own Actor and the one it prices, and no other.
+#[test]
+fn maturity_stops_only_the_actors_that_depend_on_the_market() {
+    let (mut engine, mut silence) = engine_before_maturity();
+    // Half a minute of silence, which would hold any other feed.
+    let after = MATURITY + 40_000_000_000;
+    let kuru = maturing_book("KURU1.MONUSDC", after);
+    silence.heard_direct(&engine.market_data, kuru.instrument(), &kuru, after);
+    assert_eq!(silence.hold_silent(&mut engine.market_data, after), []);
+    assert!(engine.feeds_valid());
+
+    let cycle = engine.on_market_data_packet(kuru).unwrap();
+    assert_eq!(
+        actors_of(&cycle, false),
+        ["Quoter:priced_off".to_owned()].into()
+    );
+    assert_eq!(engine.strategy.effective_mode(), StrategyMode::Normal);
+
+    // The book of the other market moves, and only its own Quoter follows.
+    let moved = MarketDataPacket::book_snapshot(BookSnapshot::new(
+        after + 1,
+        "KURU1.MONUSDC",
+        vec![FeedBookLevel::aggregate(1.08, 10_000.0)],
+        vec![FeedBookLevel::aggregate(1.09, 10_000.0)],
+    ));
+    let cycle = engine.on_market_data_packet(moved).unwrap();
+    assert_eq!(actors_of(&cycle, true), ["Quoter:other".to_owned()].into());
+}
+
+/// An emptied book no longer holds the strategy once its market has matured.
+#[test]
+fn an_empty_book_of_a_matured_market_does_not_hold_the_strategy() {
+    let (mut engine, mut silence) = engine_before_maturity();
+    let none = Vec::<FeedBookLevel>::new;
+    let empty = BookSnapshot::new(MATURITY, MATURING, none(), none());
+    engine
+        .on_market_data_packet(MarketDataPacket::book_snapshot(empty))
+        .unwrap();
+    assert!(!engine.feeds_valid());
+    assert_eq!(engine.unseeded_feeds(), [&InstrumentId::from(MATURING)]);
+    silence.end_matured(&mut engine.market_data, MATURITY);
+    assert!(engine.feeds_valid());
+    assert!(engine.unseeded_feeds().is_empty());
 }

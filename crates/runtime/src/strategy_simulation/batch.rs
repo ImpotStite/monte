@@ -174,6 +174,9 @@ impl MultiSimulationReplayHandler {
         #[cfg(feature = "profiling")]
         let strategy_start = profile_start(self.shared.profile.enabled());
         let timestamp = packet.timestamp();
+        if self.feed_silence.has_ended(&packet) {
+            return Ok(());
+        }
         let released = self
             .feed_silence
             .heard(&mut self.shared.market_data, &packet);
@@ -230,6 +233,11 @@ impl MultiSimulationReplayHandler {
         let mut released = self
             .feed_silence
             .release_on_snapshot(&mut self.shared.market_data, timestamp);
+        // A matured feed no longer holds the cases that read it.
+        released.extend(
+            self.feed_silence
+                .end_matured(&mut self.shared.market_data, timestamp),
+        );
         for group in &mut self.groups {
             if group.reads_any(&released) {
                 group.end_quiet();

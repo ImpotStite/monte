@@ -835,3 +835,37 @@ fn gum_recording_before_cache_age_keeps_every_fill_in_both_decoders() {
             .any(|pair| pair[0].trade_id == pair[1].trade_id)
     );
 }
+
+/// The recorder opens no segment after a market matures, so the archive is
+/// whole without one. Data missing before the maturity is still missing.
+#[test]
+fn a_matured_market_needs_no_segment_after_its_maturity() {
+    const MINUTE: i64 = 60_000_000_000;
+    const MATURITY: i64 = 1_799_884_800_000_000_000;
+    let maturing = InstrumentId::from("PENDLELOB.143.PT_AAA_14JAN2027_AAAAAA");
+    let later = InstrumentId::from("PENDLELOB.143.PT_AAA_15JAN2027_AAAAAA");
+    let root = std::env::temp_dir().join(format!("monte_matured_{}", std::process::id()));
+    let day = root.join("2027/01/13");
+    std::fs::create_dir_all(&day).unwrap();
+    let covers = |instrument: &InstrumentId, start_ns: i64, end_ns: i64| {
+        let paths = discover_avro_files(&root, start_ns, end_ns).unwrap();
+        ensure_covers_end(&root, &paths, end_ns, instrument).map_err(|error| error.to_string())
+    };
+    let early = format!("{}_{}.avro", MATURITY - 20 * MINUTE, MATURITY - 10 * MINUTE);
+    std::fs::write(day.join(early), b"").unwrap();
+    let error = covers(&maturing, MATURITY - 15 * MINUTE, MATURITY + MINUTE).unwrap_err();
+    assert!(
+        error.contains(&format!("cuts off before replay end {MATURITY}")),
+        "{error}"
+    );
+
+    let last = format!("{}_{MATURITY}.avro", MATURITY - 10 * MINUTE);
+    std::fs::write(day.join(last), b"").unwrap();
+    // The run's last window can lie wholly after the maturity.
+    for start_ns in [MATURITY - MINUTE, MATURITY + 100 * MINUTE] {
+        covers(&maturing, start_ns, MATURITY + 120 * MINUTE).unwrap();
+        covers(&later, start_ns, MATURITY + 120 * MINUTE).unwrap_err();
+    }
+    covers(&maturing, MATURITY - MINUTE, MATURITY).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}

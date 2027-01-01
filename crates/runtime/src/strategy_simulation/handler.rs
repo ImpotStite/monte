@@ -284,12 +284,14 @@ impl SimulationReplayHandler {
     fn run_deadline_cycle(&mut self, timestamp: Timestamp) -> Result<()> {
         self.last_wakeup_ns = timestamp;
         self.mark_markouts_before(timestamp);
-        // Nothing runs for a release before the strategy starts.
-        let released = !self
+        let market_data = &mut self.runner.engine.market_data;
+        let mut released = self
             .feed_silence
-            .release_on_snapshot(&mut self.runner.engine.market_data, timestamp)
-            .is_empty()
-            && timestamp >= self.start_ns;
+            .release_on_snapshot(market_data, timestamp);
+        // A matured feed no longer holds the strategy.
+        released.extend(self.feed_silence.end_matured(market_data, timestamp));
+        // Nothing runs for a release before the strategy starts.
+        let released = !released.is_empty() && timestamp >= self.start_ns;
         self.hold_silent_feeds(timestamp)?;
         let engine = &mut self.runner.engine;
         let trigger = if let Some(rows) = self.settlements.remove(&timestamp) {
@@ -363,6 +365,9 @@ impl SimulationReplayHandler {
         #[cfg(feature = "profiling")]
         let strategy_start = profile_start(self.profile.enabled());
         self.mark_markouts_before(timestamp);
+        if self.feed_silence.has_ended(&packet) {
+            return Ok(());
+        }
         self.feed_silence
             .heard(&mut self.runner.engine.market_data, &packet);
         let cycle = self

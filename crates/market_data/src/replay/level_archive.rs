@@ -30,7 +30,7 @@ use monte_feed::{
     MultiLevelBookUpdate, OkxTradeUpdate, PublicTradeUpdate, TradeUpdate,
 };
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{ArchivedSide, collect_packets};
 #[cfg(feature = "profiling")]
@@ -166,7 +166,7 @@ where
     };
     let paths = discover_avro_files(partition_root, start_ns, end_ns)?;
     if require_end_coverage {
-        ensure_partition_covers_end(partition_root, &paths, end_ns, instrument.as_str())?;
+        ensure_covers_end(partition_root, &paths, end_ns, instrument)?;
     }
     segments.retain(&paths);
     let mut events = Vec::new();
@@ -194,6 +194,27 @@ where
         #[cfg(feature = "profiling")]
         profile.as_deref_mut(),
     )
+}
+
+/// Check that `paths`, the segments of a replay ending at `end_ns`, reach it.
+///
+/// A market that matures sends nothing more, so its recorder opens no segment
+/// after that. Its archive is then whole once it reaches the maturity, which
+/// can be before the window `paths` were found for.
+fn ensure_covers_end(
+    partition_root: &Path,
+    paths: &[PathBuf],
+    end_ns: i64,
+    instrument: &InstrumentId,
+) -> Result<()> {
+    let maturity_ns = monte_feed::maturity_ns(instrument).and_then(|at| i64::try_from(at).ok());
+    match maturity_ns.filter(|&at| at < end_ns) {
+        Some(at) => {
+            let paths = discover_avro_files(partition_root, at - 1, at)?;
+            ensure_partition_covers_end(partition_root, &paths, at, instrument.as_str())
+        }
+        None => ensure_partition_covers_end(partition_root, paths, end_ns, instrument.as_str()),
+    }
 }
 
 #[cfg(test)]

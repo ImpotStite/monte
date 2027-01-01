@@ -406,7 +406,7 @@ impl StrategyEngine {
         } else {
             Vec::new()
         };
-        Ok(Self {
+        let mut engine = Self {
             market_data,
             strategy,
             order_manager: order_manager_from_options(options),
@@ -439,7 +439,9 @@ impl StrategyEngine {
             }),
             #[cfg(feature = "profiling")]
             profile: StrategyEngineProfile::default(),
-        })
+        };
+        engine.note_actor_inputs();
+        Ok(engine)
     }
 
     /// Only for stable batch cycles with unchanged metrics. A normal hold
@@ -551,11 +553,20 @@ impl StrategyEngine {
         self.on_market_data_packet(MarketDataPacket::trade_update(instrument, update))
     }
 
+    fn note_actor_inputs(&mut self) {
+        self.strategy.note_actor_inputs(|signal_id| {
+            self.market_data
+                .signal_graph
+                .required_instruments_for(signal_id)
+        });
+    }
+
     fn capture_valuations(&mut self) {
         let actors = self.strategy.actors();
         if actors.len() != self.valuation_actor_count {
             self.valuation_batch = ValuationBatch::for_actors(&self.market_data, actors.iter());
             self.valuation_actor_count = actors.len();
+            self.note_actor_inputs();
         }
         self.valuation_batch.capture(&self.market_data);
     }
@@ -1118,6 +1129,9 @@ impl StrategyEngine {
         let mut last_applied: Option<OrderEvent> = None;
         let mut last_fill: Option<OrderEvent> = None;
         let mut errors = Vec::new();
+        if let Some(latest) = events.iter().map(OrderEvent::timestamp).max() {
+            self.strategy.stop_matured_actors(latest);
+        }
         for event in events {
             let (cycle, actor_order_event) = match self.apply_order_event(event, fair_values, books)
             {
@@ -1434,6 +1448,8 @@ impl StrategyEngine {
         // Actors, so they see the mode it sets. Only here: an order event's
         // cycle is for that order, and a boundary is not one of its events.
         self.strategy.state.apply_trading_hours(timestamp);
+        self.strategy.stop_matured_actors(timestamp);
+        let inputs_matured = self.strategy.take_inputs_just_matured();
         self.strategy.update_minimum_marks(marks);
         // After the marks too, which may have just entered `ReducePosition`.
         self.strategy
@@ -1480,6 +1496,7 @@ impl StrategyEngine {
             || rate_limit_released
             || side_block_released
             || self.strategy.state.mode != prior_mode
+            || inputs_matured
             || (feeds_valid && std::mem::take(&mut self.held_for_unseeded_feeds));
         // A first frame or a changed best price wakes only the Actors trading
         // that instrument, even when their valuations are unchanged.

@@ -26,10 +26,13 @@ impl FeedNeeds {
 
 /// Whether the feed at `index` in `feeds` lets the strategy's Actors run: a
 /// valid book when the strategy needs it, otherwise a feed neither stale nor
-/// gapped. A feed the engine lacks never does.
+/// gapped. A matured feed always does: its market has ended, which says nothing
+/// about the others. A feed the engine lacks never does.
 fn lets_actors_run(needs: FeedNeeds, feeds: &Feeds, index: Option<FeedIndex>) -> bool {
     index.is_some_and(|index| {
-        if needs.book {
+        if feeds.is_matured_at(index) {
+            true
+        } else if needs.book {
             feeds.is_valid_for_at(index, needs.seed_on_scalar)
         } else {
             !feeds.is_stale_at(index) && !feeds.is_gapped_at(index)
@@ -181,7 +184,11 @@ impl FeedIndices {
         (self.in_engine(market_data).iter())
             .zip(&self.needs)
             .map(|(index, needs)| {
-                needs.book && index.is_some_and(|index| market_data.feeds.at(index).is_crossed())
+                needs.book
+                    && index.is_some_and(|index| {
+                        !market_data.feeds.is_matured_at(index)
+                            && market_data.feeds.at(index).is_crossed()
+                    })
             })
     }
 
@@ -191,7 +198,11 @@ impl FeedIndices {
         (self.in_engine(market_data).iter())
             .zip(&self.needs)
             .any(|(index, &needs)| {
-                needs.book && index.is_some_and(|index| !needs.seeded(market_data.feeds.at(index)))
+                needs.book
+                    && index.is_some_and(|index| {
+                        !market_data.feeds.is_matured_at(index)
+                            && !needs.seeded(market_data.feeds.at(index))
+                    })
             })
     }
 
@@ -230,6 +241,7 @@ impl FeedIndices {
             .filter(|instrument| {
                 let needs = self.needs_of(own, instrument);
                 needs.book
+                    && !market_data.feed_is_matured(instrument)
                     && market_data
                         .feeds
                         .get(instrument)
@@ -261,7 +273,8 @@ impl FeedIndices {
             let missing = needs.book
                 && index.is_none_or(|index| {
                     let feed = market_data.feeds.at(index);
-                    !needs.seeded(feed) || feed.is_crossed()
+                    !market_data.feeds.is_matured_at(index)
+                        && (!needs.seeded(feed) || feed.is_crossed())
                 });
             *since = missing.then(|| since.unwrap_or(timestamp));
             self.any_missing |= missing;

@@ -1854,7 +1854,7 @@ impl MarketDataEngine {
     }
 
     /// Whether `instrument`'s feed can be priced against: seeded, not marked
-    /// stale, not marked gapped, and not crossed. An unknown instrument has no
+    /// stale, not marked gapped, not matured, and not crossed. An unknown instrument has no
     /// feed, so it is not valid. docs/architecture/feed-validity.md lists every
     /// way a feed is invalid.
     pub fn feed_is_valid(&self, instrument: &InstrumentId) -> bool {
@@ -1890,6 +1890,22 @@ impl MarketDataEngine {
         self.feeds
             .index_of(instrument)
             .is_some_and(|index| self.feeds.set_stale_at(index, stale))
+    }
+
+    /// Whether `instrument` has matured, so its feed has ended.
+    pub fn feed_is_matured(&self, instrument: &InstrumentId) -> bool {
+        self.feeds
+            .index_of(instrument)
+            .is_some_and(|index| self.feeds.is_matured_at(index))
+    }
+
+    /// Note that `instrument` has matured. Its feed never becomes valid again,
+    /// and no longer holds the strategies that read it. Signals keep reading
+    /// the book as the feed left it.
+    pub(crate) fn set_feed_matured(&mut self, instrument: &InstrumentId) {
+        if let Some(index) = self.feeds.index_of(instrument) {
+            self.feeds.set_matured_at(index);
+        }
     }
 
     /// Whether `instrument`'s feed is held invalid for messages lost on the

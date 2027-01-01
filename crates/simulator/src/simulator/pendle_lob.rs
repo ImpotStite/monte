@@ -25,9 +25,7 @@
 //! - invalidating the book as soon as simulated time reaches maturity even
 //!   without a subsequent snapshot.
 
-use super::{
-    LevelBook, LevelFeed, LevelKey, LevelQueuePosition, OrderBookExchangeSimulator, QueueModel,
-};
+use super::{LevelBook, LevelFeed, LevelKey, OrderBookExchangeSimulator, QueueModel};
 use crate::util::{QTY_EPSILON, limit_price_crosses_resting, opposite_side, side_rank};
 use monte_core::{BookLevel, InstrumentId, Side, Timestamp};
 use monte_engine::BookSnapshot;
@@ -59,6 +57,9 @@ const MIN_SATURATED_KEY: f64 = f64::MIN_POSITIVE;
 /// Saturated upper bound in `(0, 1)` when implied APY overflows `f64` or
 /// rounds to `1.0` near maturity on `YT`. Strictly above every finite APY key.
 const MAX_SATURATED_KEY: f64 = 1.0_f64.next_down();
+
+/// Order log reason for an order that its market's maturity ended.
+pub(super) const MARKET_MATURED: &str = "market_matured";
 
 /// Whether a `PENDLELOB` instrument quotes Principal Tokens or Yield Tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1098,22 +1099,37 @@ fn map_side(
 }
 
 impl OrderBookExchangeSimulator {
-    /// Invalidate a `PENDLELOB` or `PENDLE` AMM book once simulated time
-    /// reaches or passes maturity, even if no new snapshot arrives.
-    pub(super) fn invalidate_if_pendle_expired(&mut self, timestamp: Timestamp) -> bool {
-        let expired = match self.queue_model {
-            QueueModel::PendleLob(model) => timestamp >= model.expiry_ns,
-            QueueModel::PendleAmm(model) => timestamp >= model.expiry_ns,
-            _ => false,
-        };
-        if !expired {
-            return false;
+    /// When this instrument's market matures, if it does.
+    pub(super) fn maturity_ns(&self) -> Option<Timestamp> {
+        match self.queue_model {
+            QueueModel::PendleLob(model) => Some(model.expiry_ns),
+            QueueModel::PendleAmm(model) => Some(model.expiry_ns),
+            _ => None,
         }
+    }
+
+    /// Clear the book and end every resting order once the market has matured
+    /// by `timestamp`, without waiting for a snapshot. The contract fills no
+    /// order of a matured market. Returns whether it has.
+    pub(super) fn invalidate_if_pendle_expired(&mut self, timestamp: Timestamp) -> bool {
+        let Some(maturity_ns) = self.maturity_ns().filter(|&at| at <= timestamp) else {
+            return false;
+        };
         self.level_book.invalidate();
         self.pendle_lob.clear();
         self.pendle_amm.clear();
-        for order in self.live_orders.values_mut() {
-            order.level_queue = Some(LevelQueuePosition::OutOfView);
+        let mut resting: Vec<_> = self
+            .live_orders
+            .values()
+            .map(|order| {
+                // One can arrive after maturity.
+                let at = order.accepted_timestamp.max(maturity_ns);
+                (order.sequence, at, order.local_order_id.clone())
+            })
+            .collect();
+        resting.sort();
+        for (_, at, id) in resting {
+            self.expire_remainder(at, &id, MARKET_MATURED);
         }
         true
     }
@@ -1186,7 +1202,7 @@ pub(super) fn parse_pendle_instrument(
     if asset.is_empty() {
         return None;
     }
-    let expiry_s = parse_ddmmmyyyy_utc_seconds(date_str)?;
+    let expiry_s = monte_feed::parse_ddmmmyyyy_utc_seconds(date_str)?;
     Some((kind, expiry_s))
 }
 
@@ -1194,58 +1210,6 @@ pub(super) fn parse_pendle_instrument(
 /// `(kind, expiry_utc_seconds)` with no external date crate dependency.
 fn parse_instrument(instrument: &str) -> Option<(PendleLobKind, u64)> {
     parse_pendle_instrument("PENDLELOB.", instrument)
-}
-
-/// Convert `DDMMMYYYY` to `00:00:00 UTC` Unix seconds using Howard Hinnant's
-/// civil-from-days inverse (`days_from_civil`).
-fn parse_ddmmmyyyy_utc_seconds(raw: &str) -> Option<u64> {
-    if raw.len() != 9 || !raw.is_ascii() {
-        return None;
-    }
-    let day: u32 = raw[0..2].parse().ok()?;
-    let month: u32 = match &raw[2..5] {
-        "JAN" => 1,
-        "FEB" => 2,
-        "MAR" => 3,
-        "APR" => 4,
-        "MAY" => 5,
-        "JUN" => 6,
-        "JUL" => 7,
-        "AUG" => 8,
-        "SEP" => 9,
-        "OCT" => 10,
-        "NOV" => 11,
-        "DEC" => 12,
-        _ => return None,
-    };
-    let year: i64 = raw[5..9].parse().ok()?;
-    if !(1970..=9999).contains(&year) || day == 0 {
-        return None;
-    }
-    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap {
-                29
-            } else {
-                28
-            }
-        }
-        _ => return None,
-    };
-    if day > max_day {
-        return None;
-    }
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = (y - era * 400) as u64;
-    let m = month as u64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as u64) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days_since_epoch = era * 146_097 + (doe as i64) - 719_468;
-    u64::try_from(days_since_epoch).ok()?.checked_mul(86_400)
 }
 
 #[cfg(test)]
@@ -1408,42 +1372,6 @@ mod tests {
             at(ours.price, clock, 0),
             known
         ));
-    }
-
-    /// Days are counted one by one from 1 January 2024.
-    #[test]
-    fn dates_follow_the_calendar() {
-        const MONTHS: [(&str, u32); 12] = [
-            ("JAN", 31),
-            ("FEB", 28),
-            ("MAR", 31),
-            ("APR", 30),
-            ("MAY", 31),
-            ("JUN", 30),
-            ("JUL", 31),
-            ("AUG", 31),
-            ("SEP", 30),
-            ("OCT", 31),
-            ("NOV", 30),
-            ("DEC", 31),
-        ];
-        let mut day_number = 19_723;
-        for year in 2024..2032 {
-            for (month, days) in MONTHS {
-                let days = days + u32::from(month == "FEB" && year % 4 == 0);
-                for day in 1..=days {
-                    assert_eq!(
-                        parse_ddmmmyyyy_utc_seconds(&format!("{day:02}{month}{year}")),
-                        Some(day_number * 86_400)
-                    );
-                    day_number += 1;
-                }
-                for day in [0, days + 1] {
-                    let raw = format!("{day:02}{month}{year}");
-                    assert_eq!(parse_ddmmmyyyy_utc_seconds(&raw), None, "{raw}");
-                }
-            }
-        }
     }
 
     #[test]

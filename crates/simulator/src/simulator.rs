@@ -793,6 +793,7 @@ impl OrderBookExchangeSimulator {
             .iter()
             .map(|queued| self.response_arrival(queued.event.timestamp()))
             .chain(activation)
+            .chain(self.orders_mature_ns())
             .min()
     }
 
@@ -815,8 +816,14 @@ impl OrderBookExchangeSimulator {
             .chain(cancels)
             .chain(replaces)
             .chain(order_events)
+            .chain(self.orders_mature_ns())
             .filter(|&timestamp| timestamp > after)
             .min()
+    }
+
+    /// When the market's maturity ends the orders resting now.
+    fn orders_mature_ns(&self) -> Option<Timestamp> {
+        self.maturity_ns().filter(|_| !self.live_orders.is_empty())
     }
 
     /// Earliest pending request or event timestamp, or `Some(0)` if events are queued.
@@ -863,8 +870,12 @@ impl OrderBookExchangeSimulator {
             self.run_due_actions(at);
             self.sample_rewards();
         }
+        // Requests that arrive before maturity act on the orders it ends.
+        if let Some(maturity_ns) = self.maturity_ns().filter(|&at| at <= timestamp) {
+            self.run_due_actions(maturity_ns - 1);
+            self.invalidate_if_pendle_expired(maturity_ns);
+        }
         self.run_due_actions(timestamp);
-        self.invalidate_if_pendle_expired(timestamp);
     }
 
     fn run_due_actions(&mut self, timestamp: Timestamp) {
@@ -2032,8 +2043,10 @@ impl OrderBookExchangeSimulator {
             self.match_crossing_order(pending.visible_timestamp, &local_order_id, pending.held);
         }
         if pending.immediate_or_cancel {
-            self.expire_ioc_remainder(pending.visible_timestamp, &local_order_id);
+            self.expire_remainder(pending.visible_timestamp, &local_order_id, "ioc_unfilled");
         }
+        // One that arrives on a matured market never fills either.
+        self.invalidate_if_pendle_expired(pending.visible_timestamp);
     }
 
     fn match_crossing_order(
@@ -2123,7 +2136,12 @@ impl OrderBookExchangeSimulator {
         }
     }
 
-    fn expire_ioc_remainder(&mut self, timestamp: Timestamp, local_order_id: &InternalOrderId) {
+    fn expire_remainder(
+        &mut self,
+        timestamp: Timestamp,
+        local_order_id: &InternalOrderId,
+        reason: &str,
+    ) {
         let Some(order) = self.live_orders.remove(local_order_id) else {
             return;
         };
@@ -2133,11 +2151,8 @@ impl OrderBookExchangeSimulator {
         }
 
         if self.retain_logs {
-            self.order_log.push(SimulatedOrderLogRecord::expired(
-                timestamp,
-                &order,
-                "ioc_unfilled",
-            ));
+            self.order_log
+                .push(SimulatedOrderLogRecord::expired(timestamp, &order, reason));
         }
         let has_fill = order.remaining_size < order.size - QTY_EPSILON;
         let visible_timestamp = if has_fill {

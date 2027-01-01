@@ -164,7 +164,10 @@ and expiry.
 
 The simulator parses UTC maturity from
 the canonical instrument ID and invalidates the book as soon as simulated time
-reaches maturity even without a new snapshot. An empty non-seed `BookSnapshot`
+reaches maturity even without a new snapshot. Strategies go on trading their
+other markets; see
+[A market that matured](../../architecture/feed-validity.md#a-market-that-matured).
+An empty non-seed `BookSnapshot`
 signals a lost book and blocks partial level diffs until a fresh snapshot
 reseeds it, while an empty `RecorderBookSnapshot` (a newly seeded pool awaiting
 its first `Mint`) still accepts subsequent diffs. Passive resting orders

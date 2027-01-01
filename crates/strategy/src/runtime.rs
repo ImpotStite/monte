@@ -12,7 +12,7 @@ use monte_config::{
     PriceChangeMode, PriceSignalConfig, QuoterConfig, StrategyConfig,
 };
 use monte_core::venue_capabilities::venue_capabilities_for_instrument;
-use monte_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId};
+use monte_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId, Timestamp};
 use monte_engine::SourceExchange;
 use monte_execution::{CancelOrderIdentifier, OrderManager};
 use monte_signals::{SignalNotification, SignalSnapshot, SignalUpdate};
@@ -54,6 +54,17 @@ pub struct ActorSlot {
     /// Whether the configured order was last found worth less than the
     /// venue's minimum.
     pub below_minimum: bool,
+    /// When the instrument matures, if it does.
+    maturity_ns: Option<Timestamp>,
+    /// Whether the instrument has matured, after which the Actor no longer
+    /// trades.
+    matured: bool,
+    /// When the first instrument that prices this Actor's orders matures, if
+    /// any does.
+    inputs_mature_ns: Option<Timestamp>,
+    /// Whether one of them has, after which the Actor only cancels: that
+    /// market's last price says nothing about another one.
+    inputs_matured: bool,
 }
 
 impl ActorSlot {
@@ -69,7 +80,12 @@ impl ActorSlot {
         instrument: impl Into<InstrumentId>,
         tick_size: f64,
     ) -> Self {
+        let instrument = instrument.into();
         Self {
+            maturity_ns: monte_feed::maturity_ns(&instrument),
+            matured: false,
+            inputs_mature_ns: None,
+            inputs_matured: false,
             actor,
             actor_type: "Actor".to_owned(),
             valuation: valuation.into(),
@@ -77,7 +93,7 @@ impl ActorSlot {
             ask_valuation: None,
             edge_signal: None,
             order_reference_price: None,
-            instrument: instrument.into(),
+            instrument,
             tick_size,
             order_rules: OrderSizeRules::default(),
             minimum_mark: None,
@@ -266,6 +282,8 @@ pub struct StrategyRuntime {
     order_reference_price: Option<PriceSignalConfig>,
     pub(crate) reference_wakeups: Vec<InstrumentId>,
     quote_hold: Option<(f64, HoldRange)>,
+    /// See [`Self::take_inputs_just_matured`].
+    inputs_just_matured: bool,
     positions_by_instrument: BTreeMap<InstrumentId, f64>,
     starting_positions_by_instrument: BTreeMap<InstrumentId, f64>,
     global_position_projectors: BTreeMap<String, GlobalPositionProjector>,
@@ -433,6 +451,7 @@ impl StrategyRuntime {
             order_reference_price: None,
             reference_wakeups: Vec::new(),
             quote_hold: None,
+            inputs_just_matured: false,
             trading_holds: Default::default(),
             positions_by_instrument: BTreeMap::new(),
             starting_positions_by_instrument: BTreeMap::new(),
@@ -712,6 +731,7 @@ impl StrategyRuntime {
             || slot.edge_signal.is_some()
             || slot.order_reference_price.is_some()
             || slot.global_position_projector.is_some()
+            || slot.inputs_matured
         {
             return false;
         }
@@ -1027,6 +1047,41 @@ impl StrategyRuntime {
         intents
     }
 
+    /// Note which instruments price each Actor's orders, as `instruments_of`
+    /// gives them for a Signal.
+    pub(crate) fn note_actor_inputs(
+        &mut self,
+        instruments_of: impl Fn(&SignalId) -> BTreeSet<InstrumentId>,
+    ) {
+        for slot in &mut self.actors {
+            slot.inputs_mature_ns = slot
+                .valuations()
+                .flat_map(&instruments_of)
+                .filter_map(|instrument| monte_feed::maturity_ns(&instrument))
+                .min();
+        }
+    }
+
+    /// Stop the Actors whose instrument, or one that prices their orders, has
+    /// matured by `timestamp`.
+    pub(crate) fn stop_matured_actors(&mut self, timestamp: Timestamp) {
+        let has_matured = |at: Option<Timestamp>| at.is_some_and(|at| at <= timestamp);
+        for slot in &mut self.actors {
+            slot.matured |= has_matured(slot.maturity_ns);
+            if !slot.inputs_matured && has_matured(slot.inputs_mature_ns) {
+                slot.inputs_matured = true;
+                self.quote_hold = None;
+                self.inputs_just_matured = true;
+            }
+        }
+    }
+
+    /// Whether an Actor lost an input to maturity since the last call, so that
+    /// it has orders to cancel.
+    pub(crate) fn take_inputs_just_matured(&mut self) -> bool {
+        std::mem::take(&mut self.inputs_just_matured)
+    }
+
     fn collect_actor_intents_with(
         &self,
         books: &BTreeMap<InstrumentId, BookEvent>,
@@ -1062,6 +1117,12 @@ impl StrategyRuntime {
         let mut projected_sell_quantities = None;
         let cancel_only = self.effective_mode().allows_only_cancels();
         for slot in &self.actors {
+            // The venue takes no order on a matured market and ends the ones
+            // resting there, so an Actor only hears of its own.
+            if slot.matured && matches!(phase, ActorPhase::Signals) {
+                continue;
+            }
+            let held = held || slot.matured;
             // A configured reference must be usable even without a price collar:
             // the execution limit also depends on it. Never substitute the book.
             let reference = match &slot.order_reference_price {
@@ -1070,7 +1131,9 @@ impl StrategyRuntime {
                 }
                 _ => None,
             };
-            let blocked = !held && slot.order_reference_price.is_some() && reference.is_none();
+            let blocked = !held
+                && (slot.inputs_matured
+                    || slot.order_reference_price.is_some() && reference.is_none());
             if blocked {
                 if !slot.resting_orders.is_empty() {
                     intents.push(OrderIntent::CancelAllForActor {

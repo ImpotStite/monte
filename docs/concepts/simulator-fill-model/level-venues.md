@@ -514,7 +514,9 @@ to the shared level-image queue engine:
 - **Expiry:** as soon as simulated time reaches or passes `expiry_ns` (`T <= 0`,
   parsed from the instrument ID), snapshots, trades, and pending submissions or
   replacements invalidate the book and clear simulated liquidity even without a
-  new snapshot arriving.
+  new snapshot arriving. Every resting order gets an `Expired` event at that
+  time, with the reason `market_matured` in the order log. An order that arrives
+  later is accepted, then expires at once.
 - **Fees and clock:** makers pay nothing. Set `fees_bps` to the market's annual
   taker rate (`taker_per_year`), which the simulator scales by the time left
   (see [Pendle LOB](../../venues/market-data/pendle-lob.md#simulation)).
