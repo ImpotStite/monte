@@ -12,8 +12,8 @@ use monte_engine::SourceExchange;
 use monte_execution::FeeBps;
 use monte_market_data::replay::{
     HistoricalMarketDataReader, RecordedTicks, recorded_base_asset,
-    recorded_kraken_futures_definition, recorded_pendle_lob_pt_decimals, recorded_size_rules,
-    size_units_for_step,
+    recorded_kraken_futures_definition, recorded_pendle_lob_precision_decimal,
+    recorded_pendle_lob_pt_decimals, recorded_size_rules, size_units_for_step,
 };
 use monte_simulator::{
     DEFAULT_CANCEL_AHEAD_EXPONENT, KrakenFuturesRules, LatencyLeg, LatencyModel, LatencySample,
@@ -146,6 +146,7 @@ pub(crate) struct SimulationSpec {
     pub(crate) default_tick_size: f64,
     pub(crate) kraken_futures: BTreeMap<InstrumentId, KrakenFuturesRules>,
     pub(crate) pendle_lob_pt_decimals: BTreeMap<InstrumentId, u8>,
+    pub(crate) pendle_lob_precision_decimals: BTreeMap<InstrumentId, u8>,
     pub(crate) tick_sizes: BTreeMap<InstrumentId, f64>,
     pub(crate) size_steps: BTreeMap<InstrumentId, f64>,
     pub(crate) min_order_notionals: BTreeMap<InstrumentId, f64>,
@@ -226,6 +227,7 @@ impl SimulationSpec {
             strategy_cases,
             kraken_futures: BTreeMap::new(),
             pendle_lob_pt_decimals: BTreeMap::new(),
+            pendle_lob_precision_decimals: BTreeMap::new(),
             market_data_root: raw.market_data_root,
             // Two names for one market (`KURU1.MONUSDC`, `KURU1.MONUSDC`) read
             // as one instrument; replay it once.
@@ -251,6 +253,13 @@ impl SimulationSpec {
                 {
                     spec.pendle_lob_pt_decimals
                         .insert(instrument.clone(), pt_decimals);
+                }
+                if let Some(precision_decimal) = recorded_pendle_lob_precision_decimal(
+                    &spec.market_data_root,
+                    instrument.as_str(),
+                )? {
+                    spec.pendle_lob_precision_decimals
+                        .insert(instrument.clone(), precision_decimal);
                 }
                 continue;
             }
@@ -3256,14 +3265,14 @@ mod tests {
     }
 
     #[test]
-    fn pendle_lob_spec_reads_pt_decimals_from_market_definition() {
+    fn pendle_lob_spec_reads_decimals_from_market_definition() {
         let dir = test_dir("pendle_lob_pt_decimals");
         let md = dir.join("md");
         let inst_6 = "PENDLELOB.1.PT_USD3_28JAN2027_111111";
         let inst_18 = "PENDLELOB.1.PT_STRCX_28JAN2027_222222";
         write_test_avro_with_def(
             &md.join("pendlelob/events/1_0x111111_pt/1970/01/01/1_100.avro"),
-            &serde_json::json!({"instrument": inst_6, "pt_decimals": 6}),
+            &serde_json::json!({"instrument": inst_6, "pt_decimals": 6, "precision_decimal": 2}),
         );
         write_test_avro_with_def(
             &md.join("pendlelob/events/1_0x222222_pt/1970/01/01/1_100.avro"),
@@ -3312,6 +3321,13 @@ mod tests {
             assert_eq!(
                 spec.pendle_lob_pt_decimals.get(&InstrumentId::from(inst)),
                 Some(&expected),
+                "{inst}"
+            );
+            // The second market's definition names no precision.
+            assert_eq!(
+                spec.pendle_lob_precision_decimals
+                    .get(&InstrumentId::from(inst)),
+                (inst == inst_6).then_some(&2),
                 "{inst}"
             );
         }

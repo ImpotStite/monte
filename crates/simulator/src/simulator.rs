@@ -268,6 +268,11 @@ impl OrderBookExchangeSimulator {
             exchange == SourceExchange::PendleLob || config.pendle_lob_pt_decimals.is_none(),
             "pendle_lob_pt_decimals is only supported on PENDLELOB instruments; got {instrument}"
         );
+        assert!(
+            exchange == SourceExchange::PendleLob || config.pendle_lob_precision_decimal.is_none(),
+            "pendle_lob_precision_decimal is only supported on PENDLELOB instruments; got \
+             {instrument}"
+        );
         let is_lighter = exchange == SourceExchange::Lighter;
         assert!(
             is_lighter || (config.lighter_account_type.is_none() && !config.split_maker_taker),
@@ -280,10 +285,13 @@ impl OrderBookExchangeSimulator {
         );
         let mut queue_model =
             QueueModel::for_instrument(&instrument).unwrap_or(QueueModel::OrderByOrder);
-        if let (QueueModel::PendleLob(model), Some(pt_decimals)) =
-            (&mut queue_model, config.pendle_lob_pt_decimals)
-        {
-            model.set_pt_decimals(pt_decimals);
+        if let QueueModel::PendleLob(model) = &mut queue_model {
+            if let Some(pt_decimals) = config.pendle_lob_pt_decimals {
+                model.set_pt_decimals(pt_decimals);
+            }
+            if let Some(precision_decimal) = config.pendle_lob_precision_decimal {
+                model.set_precision_decimal(precision_decimal);
+            }
         }
         Self {
             capabilities: venue_capabilities_for_instrument(&instrument),
@@ -1169,6 +1177,7 @@ impl OrderBookExchangeSimulator {
             ) else {
                 return;
             };
+            self.pendle_lob.note_print(resting_side, print);
             self.fill_level_trade(
                 update.timestamp,
                 resting_side,
@@ -2244,11 +2253,20 @@ impl OrderBookExchangeSimulator {
             slice: None,
             error,
         };
-        let public = self.pendle_lob.match_print(model, side, unmatched, size);
+        let best =
+            self.pendle_lob
+                .best_level_for_print(&self.level_book, model, side, unmatched, size);
+        // Such a print can be at the price of an order of ours that is deeper
+        // than the level it filled.
+        let reached = |key: f64| {
+            best.as_ref()
+                .is_none_or(|(_, print)| limit_price_crosses_resting(side, key, print.key))
+        };
+        let public = best.or_else(|| self.pendle_lob.match_print(model, side, unmatched, size));
         let own = self
             .live_orders
             .values()
-            .filter(|order| order.side == side)
+            .filter(|order| order.side == side && reached(order.queue_price))
             .map(|order| {
                 let resting = self.pendle_price_at(order, timestamp);
                 let print = pendle_lob::PendlePrint {

@@ -166,6 +166,11 @@ pub struct OrderBookExchangeSimulatorConfig {
     /// to inferring 6 vs. 18 decimals from observed quantities. Setting this on
     /// any other venue is rejected.
     pub pendle_lob_pt_decimals: Option<u8>,
+    /// On `PENDLELOB`, `precision_decimal` from the recorded
+    /// `market_definition`: a displayed level covers `10^-precision_decimal`
+    /// percent of implied APY. When `None`, the simulator uses Pendle's finest,
+    /// `3`. Setting this on any other venue is rejected.
+    pub pendle_lob_precision_decimal: Option<u8>,
     /// Lighter tier. Defaults to Premium.
     /// Setting this on any other venue is rejected.
     pub lighter_account_type: Option<LighterAccountType>,
@@ -250,6 +255,7 @@ impl OrderBookExchangeSimulatorConfig {
             fees: FeeBps::ZERO,
             taker_fee_per_year_bps: None,
             pendle_lob_pt_decimals: None,
+            pendle_lob_precision_decimal: None,
             split_maker_taker: false,
             lighter_account_type: None,
             kraken_futures: None,
@@ -301,6 +307,11 @@ impl OrderBookExchangeSimulatorConfig {
 
     pub fn with_pendle_lob_pt_decimals(mut self, pt_decimals: u8) -> Self {
         self.pendle_lob_pt_decimals = Some(pt_decimals);
+        self
+    }
+
+    pub fn with_pendle_lob_precision_decimal(mut self, precision_decimal: u8) -> Self {
+        self.pendle_lob_precision_decimal = Some(precision_decimal);
         self
     }
 

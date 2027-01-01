@@ -494,6 +494,12 @@ Pendle's Socket.IO stream pushes full pure limit-order snapshots (`includeAmm = 
 
 The simulator uses `QueueModel::PendleLob` (full images keyed by `0.001%` quantized implied-APY buckets) with `book_lead_ns = 0` (provisional) and `trades_lead_the_book = false` pending a longer multi-hour live capture with matched on-chain fills and Socket.IO depth drops.
 
+On 24 and 25 December 2026 we also recorded raw Socket.IO images of 36 order books:
+
+- **Images lag trades.** For 7 on-chain fills, the level dropped 1.7 to 21 s after the block, and up to three images in between still showed it whole. The simulator allows 30 s. Seven fills are few, so a longer lag is possible.
+- **Levels of one image are not always priced together.** A large book is priced in batches, up to 2 s apart.
+- **Small fills print deeper with 6 decimals.** Over 2,101 fills, prints of makers trading `YT` were up to 1.9 times `0.000001 / yt_price / size` worse than the maker's rate, and never more than 0.12 times better. Prints of makers trading `PT` were exact.
+
 We also replayed real limit orders created between June and December 2026 on Ethereum, Monad and Arbitrum One, against books rebuilt from Pendle's order history and the on-chain fills. The simulator predicted the exact filled quantity for most of them, wherever it placed the order [among those at its rate](level-venues.md#pendle-lob-apy-keyed-levels):
 
 | `level_queue_model` | Place at one rate | Filled orders with the exact quantity | Never-filled orders wrongly filled |

@@ -1125,6 +1125,13 @@ impl LevelBook {
         remaining(*self.quantities.get(&key)?, self.traded_at(key))
     }
 
+    /// Keep a trade of `quantity` made at `at` off a level whose new
+    /// image does not show it yet.
+    pub(super) fn keep_trade(&mut self, key: LevelKey, at: Timestamp, quantity: f64) {
+        self.traded.entry(key).or_default().add(at, None, quantity);
+        self.earliest_traded_ts = Some(self.earliest_traded_ts.map_or(at, |t| t.min(at)));
+    }
+
     fn traded_at(&self, key: LevelKey) -> f64 {
         self.traded.get(&key).map_or(0.0, |t| t.quantity)
     }

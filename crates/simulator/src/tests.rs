@@ -6125,8 +6125,9 @@ fn pendle_lob_apy_queue_survives_time_decay_matches_trades_and_handles_ioc_and_e
 
     // 6. Aggressive IOC buy walks fresh snapshot at exact real accountingAsset
     // price, charges explicit taker fee (5 bps), and does not double-fill after
-    // a subsequent clock-refresh snapshot at the same APY bucket.
-    let t3 = t2 + 10_000_000_000;
+    // a subsequent clock-refresh snapshot at the same APY bucket. It comes long
+    // enough after the prints to show them, so its 300 are all there.
+    let t3 = t2 + 40_000_000_000;
     sim.on_book_snapshot(&BookSnapshot {
         instrument: InstrumentId::from(pt_inst),
         timestamp: t3,
@@ -7412,6 +7413,279 @@ fn pendle_lob_an_older_block_does_not_fill_past_the_limit_of_an_improving_order(
             fills[0].0 >= 1.0 - bid - 1.000_001e-9,
             "{apy} {fills:?} {bid}"
         );
+    }
+}
+
+/// A `PT` market with 18 decimals, whose prices are not rounded.
+fn pendle_pt_simulator() -> OrderBookExchangeSimulator {
+    OrderBookExchangeSimulator::new(
+        PENDLE_YT.replace("YT_", "PT_").as_str(),
+        OrderBookExchangeSimulatorConfig::new(0, 0).with_pendle_lob_pt_decimals(18),
+    )
+}
+
+/// `PT` levels of `(rate in %, clock, quantity)`.
+fn pendle_pt_levels(levels: &[(f64, u64, f64)]) -> Vec<monte_feed::FeedBookLevel> {
+    let level = |&(apy, clock, quantity): &(f64, u64, f64)| {
+        monte_core::BookLevel::new(1.0 - pendle_yt_price(apy / 100.0, clock), quantity).into()
+    };
+    levels.iter().map(level).collect()
+}
+
+/// An image whose side `side` holds `levels` and whose other side is far away.
+fn pendle_pt_image(
+    sim: &mut OrderBookExchangeSimulator,
+    received: u64,
+    side: Side,
+    levels: &[(f64, u64, f64)],
+) {
+    let ours = pendle_pt_levels(levels);
+    let clock = levels.last().unwrap().1;
+    match side {
+        Side::Buy => pendle_image(sim, received, ours, pendle_pt_levels(&[(4.0, clock, 9.0)])),
+        Side::Sell => pendle_image(sim, received, pendle_pt_levels(&[(11.0, clock, 9.0)]), ours),
+    }
+}
+
+/// Rest at the first of `before` (the rate, clock and quantity of each level),
+/// show `after`, and check that we still wait behind the level we joined.
+fn assert_pendle_order_keeps_its_queue(
+    side: Side,
+    before: &[(f64, u64, f64)],
+    after: &[(f64, u64, f64)],
+    precision_decimal: Option<u8>,
+) {
+    let mut sim = pendle_pt_simulator();
+    if let Some(precision_decimal) = precision_decimal {
+        sim = OrderBookExchangeSimulator::new(
+            sim.instrument().as_str(),
+            OrderBookExchangeSimulatorConfig::new(0, 0)
+                .with_pendle_lob_pt_decimals(18)
+                .with_pendle_lob_precision_decimal(precision_decimal),
+        );
+    }
+    let start = before.last().unwrap().1 + 3;
+    let received = after.last().unwrap().1.max(after[0].1).max(start + 20) + 3;
+    pendle_pt_image(&mut sim, start, side, before);
+    let (rate, clock, quantity) = before[0];
+    let price = 1.0 - pendle_yt_price(rate / 100.0, clock);
+    pendle_rest(&mut sim, start + 1, side, price);
+    pendle_pt_image(&mut sim, received, side, after);
+
+    let block = received + 1;
+    // The maker with the worst rate of the level fills last.
+    let worst = match side {
+        Side::Buy => rate.max(after[0].0),
+        Side::Sell => rate.min(after[0].0),
+    };
+    let print = 1.0 - pendle_yt_price(worst / 100.0, block);
+    let taker = opposite_side(side);
+    let case = format!("{side:?} {before:?} {after:?}");
+    let fills = pendle_print(&mut sim, (block, block + 1), taker, print, quantity - 100.0);
+    assert_eq!(fills, [], "{case}");
+    let fills = pendle_print(&mut sim, (block, block + 2), taker, print, 1_200.0);
+    assert_eq!(fills.len(), 1, "{case}: {fills:?}");
+}
+
+/// Pendle shows one level per `0.001%` at the average price of its makers. When
+/// another maker joined, the price moved and our order went to the front.
+#[test]
+fn pendle_lob_order_keeps_its_queue_when_a_maker_moves_the_average() {
+    let clock = PENDLE_EXPIRY - 20 * 86_400;
+    // Rates of a level round up where makers buy PT, and down where they sell.
+    for (side, ours, moved, deep) in [
+        (Side::Buy, 7.0998, 7.0992, [7.9, 8.1]),
+        (Side::Buy, 7.0992, 7.0998, [7.9, 8.1]),
+        (Side::Sell, 7.0992, 7.0998, [6.2, 6.0]),
+        (Side::Sell, 7.0998, 7.0992, [6.2, 6.0]),
+    ] {
+        let levels = |rate, clock, quantity| {
+            [
+                (rate, clock, quantity),
+                (deep[0], clock, 7_000.0),
+                (deep[1], clock, 7_000.0),
+            ]
+        };
+        // In the same cached image, then with a refresh.
+        for later in [0, 180] {
+            assert_pendle_order_keeps_its_queue(
+                side,
+                &levels(ours, clock, 10_000.0),
+                &levels(moved, clock + later, 10_010.0),
+                None,
+            );
+        }
+    }
+}
+
+/// Pendle prices a large book in batches up to 2 s apart. A level priced later
+/// than the rest looked like a new one in the next bucket.
+#[test]
+fn pendle_lob_order_keeps_its_queue_when_its_level_is_priced_later() {
+    let clock = PENDLE_EXPIRY - 20 * 86_400;
+    for (side, deep) in [(Side::Buy, [7.9, 8.1]), (Side::Sell, [6.2, 6.0])] {
+        for ours in [clock + 178, clock + 180, clock + 182] {
+            assert_pendle_order_keeps_its_queue(
+                side,
+                &[
+                    (7.1, clock, 10_000.0),
+                    (deep[0], clock, 7_000.0),
+                    (deep[1], clock, 7_000.0),
+                ],
+                &[
+                    (7.1, ours, 10_000.0),
+                    (deep[0], clock + 180, 7_000.0),
+                    (deep[1], clock + 180, 7_000.0),
+                ],
+                None,
+            );
+        }
+    }
+}
+
+/// With `precision_decimal = 2`, one level covers `0.01%`.
+#[test]
+fn pendle_lob_follows_the_recorded_precision() {
+    let clock = PENDLE_EXPIRY - 20 * 86_400;
+    for (side, ours, moved, deep) in [
+        (Side::Buy, 7.0975, 7.0925, [7.9, 8.1]),
+        (Side::Sell, 7.0925, 7.0975, [6.2, 6.0]),
+    ] {
+        let levels = |rate, quantity| {
+            [
+                (rate, clock, quantity),
+                (deep[0], clock, 7_000.0),
+                (deep[1], clock, 7_000.0),
+            ]
+        };
+        assert_pendle_order_keeps_its_queue(
+            side,
+            &levels(ours, 10_000.0),
+            &levels(moved, 10_010.0),
+            Some(2),
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "pendle_lob_precision_decimal is only supported on PENDLELOB")]
+fn pendle_lob_precision_is_refused_elsewhere() {
+    let config = OrderBookExchangeSimulatorConfig::new(0, 0).with_pendle_lob_precision_decimal(2);
+    OrderBookExchangeSimulator::new("BYBIT.BTCUSDT", config);
+}
+
+/// On 24 November 2026, a maker selling `YT-USDat` at 8.497% filled 10 YT on
+/// Monad (`0x74ce9dea`). Rounded to a token unit, that fill printed four steps
+/// of `0.001%` deeper. The simulator gave it to a deeper level and cleared the
+/// whole queue of the best one.
+#[test]
+fn pendle_lob_a_rounded_print_fills_the_best_level_first() {
+    let block = 1_795_251_602;
+    let clock = block - 30;
+    for (side, step, far, print) in [
+        (Side::Sell, 1e-5, 0.08, 1.0 - 0.988_082_2),
+        // A buyer's fill, 0.9 unit lost on its `1 / yt_price` units of size.
+        (
+            Side::Buy,
+            -1e-5,
+            0.09,
+            pendle_yt_price(0.08497, block) * (1.0 - 0.9 * 1e-7 / 0.011_9_f64.powi(2)),
+        ),
+    ] {
+        let mut sim = OrderBookExchangeSimulator::new(
+            PENDLE_YT,
+            OrderBookExchangeSimulatorConfig::new(0, 0).with_pendle_lob_pt_decimals(6),
+        );
+        let levels = (0..10)
+            .map(|i| pendle_yt_level(0.08497 + f64::from(i) * step, clock, 5_000.0))
+            .collect::<Vec<_>>();
+        let best = levels[0].price;
+        let other = vec![pendle_yt_level(far, clock, 5_000.0)];
+        match side {
+            Side::Sell => pendle_image(&mut sim, clock + 3, other, levels),
+            Side::Buy => pendle_image(&mut sim, clock + 3, levels, other),
+        }
+        pendle_rest(&mut sim, clock + 4, side, best);
+        let taker = opposite_side(side);
+        let fills = pendle_print(&mut sim, (block, block + 1), taker, print, 10.0);
+        assert_eq!(fills, [], "{side:?}");
+        // 4,990 are left ahead of us.
+        let exact = pendle_yt_price(0.08497, block);
+        let fills = pendle_print(&mut sim, (block, block + 2), taker, exact, 4_900.0);
+        assert_eq!(fills, [], "{side:?}");
+        let fills = pendle_print(&mut sim, (block, block + 3), taker, exact, 190.0);
+        let filled: f64 = fills.iter().map(|(_, quantity)| quantity).sum();
+        assert!((filled - 100.0).abs() < 1e-6, "{side:?} {fills:?}");
+    }
+}
+
+/// Pendle can send a level again, up to 21 s after the block of a trade that
+/// took it. An IOC then filled quantity that was already gone.
+#[test]
+fn pendle_lob_an_image_older_than_a_trade_does_not_restore_its_level() {
+    let clock = PENDLE_EXPIRY - 20 * 86_400;
+    let ioc = |sim: &mut OrderBookExchangeSimulator, at: u64, side: Side| -> f64 {
+        let price = 1.0 - pendle_yt_price(if side == Side::Buy { 0.069 } else { 0.072 }, clock);
+        sim.submit(SubmitOrderRequest {
+            timestamp: at * SEC,
+            internal_order_id: InternalOrderId::from(format!("ioc-{at}").as_str()),
+            actor_id: ActorId::from("Aggressor:a"),
+            instrument: sim.instrument().clone(),
+            side,
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            price,
+            quantity: 5_000.0,
+            post_only: false,
+            reference_price: None,
+        })
+        .unwrap();
+        sim.advance_to(at * SEC);
+        let filled = |event: &OrderEvent| match event {
+            OrderEvent::Filled { quantity, .. } => Some(*quantity),
+            _ => None,
+        };
+        sim.poll_order_events().iter().filter_map(filled).sum()
+    };
+    for (side, far) in [(Side::Buy, 8.0), (Side::Sell, 6.0)] {
+        let taker = opposite_side(side);
+        // What later images show of the 1,000, when, and what is really left.
+        for (delay, images, left) in [
+            (1, &[(5, 1_000.0)][..], 400.0),
+            (1, &[(5, 1_000.0), (10, 1_000.0), (21, 1_000.0)], 400.0),
+            // The image shows the trade. A smaller drop shows it too, with
+            // other makers joining.
+            (1, &[(5, 400.0)], 400.0),
+            (1, &[(5, 1_000.0), (10, 400.0)], 400.0),
+            (1, &[(5, 700.0)], 700.0),
+            (1, &[(5, 700.0), (10, 500.0)], 500.0),
+            // New makers join after the trade shows.
+            (1, &[(5, 400.0), (10, 900.0)], 900.0),
+            // Too late to be older than the trade: others took its place.
+            (1, &[(5, 1_000.0), (40, 1_000.0)], 1_000.0),
+            // The print arrives late, so the image already showed it.
+            (40, &[(5, 1_000.0)], 1_000.0),
+        ] {
+            let mut sim = pendle_pt_simulator();
+            let image = |sim: &mut _, at, quantity| {
+                let levels = [(7.1, clock, quantity), (far, clock, 7_000.0)];
+                pendle_pt_image(sim, at, side, &levels);
+            };
+            image(&mut sim, clock + 3, 1_000.0);
+            let traded = clock + 10;
+            let print = 1.0 - pendle_yt_price(0.071, traded);
+            let arrived = traded + delay;
+            pendle_print(&mut sim, (traded, arrived), taker, print, 600.0);
+            for &(later, quantity) in images {
+                image(&mut sim, arrived + later, quantity);
+            }
+            let at = arrived + images.last().unwrap().0 + 1;
+            let filled = ioc(&mut sim, at, taker);
+            assert!((filled - left).abs() < 1e-6, "{side:?} {images:?} {filled}");
+            // Sending the level again does not restore what we took either.
+            image(&mut sim, at + 1, images.last().unwrap().1);
+            assert_eq!(ioc(&mut sim, at + 2, taker), 0.0, "{side:?} {images:?}");
+        }
     }
 }
 

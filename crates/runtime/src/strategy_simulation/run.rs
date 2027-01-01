@@ -954,6 +954,10 @@ fn simulator_configs<'a>(
                 .pendle_lob_pt_decimals
                 .get(&simulator.instrument)
                 .copied(),
+            pendle_lob_precision_decimal: spec
+                .pendle_lob_precision_decimals
+                .get(&simulator.instrument)
+                .copied(),
             split_maker_taker: simulator.order_entry_mode
                 == super::spec::OrderEntryMode::SplitMakerTaker,
             lighter_account_type: simulator.account_type.map(Into::into),

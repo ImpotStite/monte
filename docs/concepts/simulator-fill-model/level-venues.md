@@ -461,9 +461,9 @@ to the shared level-image queue engine:
 
 - **Quantization and cached pricing clock:** implied APY is computed from
   `(price, expiry_ns - pricing_ts)` using `apy = price^(-YEAR / T) - 1` (using
-  `1 - price` on `YT`) and rounded to `1e-5` (`0.001%` = `0.1 bp` APY, matching
-  `precision_decimal = 3`), the way Pendle does: down for makers who buy `YT`,
-  up for makers who sell it.
+  `1 - price` on `YT`) and rounded to the step of the recorded
+  `precision_decimal` (`0.001%` = `0.1 bp` APY at the default `3`), the way
+  Pendle does: down for makers who buy `YT`, up for makers who sell it.
 - **Pricing clock:** Socket.IO does not send the time at which it priced an
   image. Most makers post a round APY, so the simulator looks for the whole
   second at which the prices land on round APYs, on each side of the book. If
@@ -481,6 +481,20 @@ to the shared level-image queue engine:
   clock changes, the simulator matches
   unchanged and projected prices first. If the remaining slice counts agree
   within a bucket, it pairs them in price order to allow for clock uncertainty.
+- **Levels priced apart:** Pendle prices a large book in batches, so the
+  simulator lets the levels of one image be priced up to 2 s apart.
+- **Small trades with few decimals:** with 8 decimals or fewer, rounding moves a
+  small trade deeper into the book, sometimes by several steps. Such a print
+  belongs to the best level within the rounding that still holds its whole size,
+  since a taker meets that level first.
+- **A level whose makers change:** Pendle shows one level per step of APY, at the
+  average price of its makers. When a maker joins or leaves, that price moves
+  without any refresh. Our order then keeps its place in the level that took
+  over its step, and does not go to the front.
+- **Images older than a trade:** Pendle can send a level again up to 21 s after
+  the block of the trade that took it. For 30 s after that block, the simulator
+  keeps the traded quantity off a level until an image shows the drop. A maker
+  who adds the same quantity in that time is counted late.
 - **Place at one rate:** Pendle's contract fills whatever orders the taker
   passes, and Pendle publishes no rule for how its API picks between makers at
   the same rate. `level_queue_model` sets where our order joins: behind all the

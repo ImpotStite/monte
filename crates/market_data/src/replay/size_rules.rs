@@ -139,6 +139,23 @@ pub fn recorded_pendle_lob_pt_decimals(
     market_data_root: &Path,
     instrument: &str,
 ) -> Result<Option<u8>> {
+    recorded_pendle_lob_decimals(market_data_root, instrument, "pt_decimals")
+}
+
+/// `precision_decimal` from a recorded `PENDLELOB` market, found like
+/// [`recorded_pendle_lob_pt_decimals`].
+pub fn recorded_pendle_lob_precision_decimal(
+    market_data_root: &Path,
+    instrument: &str,
+) -> Result<Option<u8>> {
+    recorded_pendle_lob_decimals(market_data_root, instrument, "precision_decimal")
+}
+
+fn recorded_pendle_lob_decimals(
+    market_data_root: &Path,
+    instrument: &str,
+    field: &str,
+) -> Result<Option<u8>> {
     let root = market_data_root.join("pendlelob/events");
     let Some((dir, found)) = recorded_market::<Value, Value>(&root, instrument)? else {
         return Ok(None);
@@ -147,15 +164,13 @@ pub fn recorded_pendle_lob_pt_decimals(
         RecordedMarket::Definition(definition) => definition,
         RecordedMarket::Legacy(legacy) => &legacy.market,
     };
-    let Some(value) = market.get("pt_decimals") else {
+    let Some(value) = market.get(field) else {
         return Ok(None);
     };
     let decimals = value
         .as_u64()
         .and_then(|d| u8::try_from(d).ok())
-        .with_context(|| {
-            format!("{instrument}'s pt_decimals in pendlelob/events/{dir} is not a u8")
-        })?;
+        .with_context(|| format!("{instrument}'s {field} in pendlelob/events/{dir} is not a u8"))?;
     Ok(Some(decimals))
 }
 
@@ -1714,13 +1729,13 @@ mod tests {
     }
 
     #[test]
-    fn recorded_pendle_lob_pt_decimals_reads_market_definition_header() {
+    fn recorded_pendle_lob_decimals_read_market_definition_header() {
         let root = scratch("recorded_pendle_lob_pt_decimals");
         let inst_6 = "PENDLELOB.1.PT_USD3_28JAN2027_111111";
         let inst_18 = "PENDLELOB.1.PT_STRCX_28JAN2027_222222";
         write_segment(
             &root.join("pendlelob/events/1_0x111111_pt/1970/01/01/1_100.avro"),
-            &json!({"instrument": inst_6, "pt_decimals": 6}),
+            &json!({"instrument": inst_6, "pt_decimals": 6, "precision_decimal": 2}),
         );
         write_segment(
             &root.join("pendlelob/events/1_0x222222_pt/1970/01/01/1_100.avro"),
@@ -1734,6 +1749,14 @@ mod tests {
         assert_eq!(
             recorded_pendle_lob_pt_decimals(&root, inst_18).unwrap(),
             Some(18)
+        );
+        assert_eq!(
+            recorded_pendle_lob_precision_decimal(&root, inst_6).unwrap(),
+            Some(2)
+        );
+        assert_eq!(
+            recorded_pendle_lob_precision_decimal(&root, inst_18).unwrap(),
+            None
         );
         assert_eq!(
             recorded_pendle_lob_pt_decimals(&root, "PENDLELOB.1.PT_MISSING_28JAN2027_333333")
