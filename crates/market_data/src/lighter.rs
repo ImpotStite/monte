@@ -6,24 +6,23 @@ use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
 };
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
-use crate::recorder_output;
 use crate::recorder_common::{
-    AvroCodecChoice, WsStr, env_var_any, initial_lookback_env,
-    market_data_root_env, now_timestamp_ns, optional_long_value, parse_decimal_f64,
-    parse_segment_duration_env, raw_field, raw_str, rest_client, run_seconds_env,
-    timestamp_ms_to_ns, timestamp_us_to_ns,
+    AvroCodecChoice, WsStr, env_var_any, initial_lookback_env, market_data_root_env,
+    now_timestamp_ns, optional_long_value, parse_decimal_f64, parse_segment_duration_env,
+    raw_field, raw_str, rest_client, run_seconds_env, timestamp_ms_to_ns, timestamp_us_to_ns,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{
-    Connection, DEFAULT_SILENCE_LIMIT, Handled, RateLimited, Session, bail_lost,
-    connect_websocket, drain_ready_frames, record_connections, skip_interval,
+    Connection, DEFAULT_SILENCE_LIMIT, Handled, RateLimited, Session, bail_lost, connect_websocket,
+    drain_ready_frames, record_connections, skip_interval,
 };
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
-use monte_core::Side;
-use monte_venues::lighter::{self, MarketDefinition, MarketKind};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use apache_avro::{Codec, Schema, types::Value};
 use dotenvy::dotenv;
 use futures_util::{SinkExt, StreamExt};
+use monte_core::Side;
+use monte_venues::lighter::{self, MarketDefinition, MarketKind};
 use serde::Deserialize;
 #[cfg(test)]
 use serde_json::Value as JsonValue;
@@ -328,7 +327,10 @@ impl App {
             .filter(|market| !self.markets_by_index.contains_key(&market.market_index))
             .cloned()
             .collect::<Vec<_>>();
-        let added: Vec<i64> = new_markets.iter().map(|market| market.market_index).collect();
+        let added: Vec<i64> = new_markets
+            .iter()
+            .map(|market| market.market_index)
+            .collect();
         Self::queue_subscriptions(outbound, &added);
         for market in new_markets {
             self.add_market(&new_config, market.clone())?;

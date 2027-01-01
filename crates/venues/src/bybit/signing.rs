@@ -54,7 +54,11 @@ impl BybitSigner {
 
     /// Standard Bybit V5 signed REST headers (`X-BAPI-*`) for `payload`
     /// (query string for GET, JSON body for POST).
-    pub(crate) fn rest_headers(&self, timestamp_ms: u64, payload: &str) -> [(&'static str, String); 5] {
+    pub(crate) fn rest_headers(
+        &self,
+        timestamp_ms: u64,
+        payload: &str,
+    ) -> [(&'static str, String); 5] {
         let sign = self.sign_rest(timestamp_ms, DEFAULT_RECV_WINDOW_MS, payload);
         [
             ("X-BAPI-API-KEY", self.api_key.clone()),

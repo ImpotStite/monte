@@ -593,12 +593,7 @@ fn every_request_is_timed_sent_or_not() {
     live.cancel(&["ok"]);
     crate::worker::assert_timings_unordered(
         &mut live.venue,
-        [
-            ("bad", false),
-            ("child", false),
-            ("ok", true),
-            ("ok", true),
-        ],
+        [("bad", false), ("child", false), ("ok", true), ("ok", true)],
     );
 }
 

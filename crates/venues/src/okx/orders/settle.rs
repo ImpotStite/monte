@@ -256,10 +256,16 @@ impl OkxOrders {
         let mut known = order.live.executed();
         let mut before = fills.len();
         for (index, fill) in fills.iter().enumerate().rev() {
-            if !self.seen_fills.contains(fill["tradeId"].as_str().unwrap_or("")) {
+            if !self
+                .seen_fills
+                .contains(fill["tradeId"].as_str().unwrap_or(""))
+            {
                 known += lots(&fill["fillSz"]).map_err(fatal)?;
             }
-            if worse(parse_positive_f64(fill["fillPx"].as_str().unwrap_or(""), "fillPx")?) {
+            if worse(parse_positive_f64(
+                fill["fillPx"].as_str().unwrap_or(""),
+                "fillPx",
+            )?) {
                 before = index;
             }
         }

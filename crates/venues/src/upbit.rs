@@ -70,7 +70,9 @@ pub fn resolve(
             let (quote, base) = entry
                 .market
                 .split_once('-')
-                .filter(|(quote, base)| !quote.is_empty() && !base.is_empty() && !base.contains('-'))
+                .filter(|(quote, base)| {
+                    !quote.is_empty() && !base.is_empty() && !base.contains('-')
+                })
                 .ok_or_else(|| format!("malformed Upbit market code {}", entry.market))?;
             if quote != entry.quote_currency {
                 return Err(format!(
@@ -200,7 +202,10 @@ mod tests {
     #[test]
     fn refuses_unlisted_market() {
         let error = resolved_names(&["KRW-DOESNOTEXIST"]).unwrap_err();
-        assert!(error.contains("KRW-DOESNOTEXIST"), "unexpected error: {error}");
+        assert!(
+            error.contains("KRW-DOESNOTEXIST"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]
@@ -217,7 +222,10 @@ mod tests {
             tick_size: "1000".to_owned(),
         }];
         let error = resolve(&["KRW-BTC".to_owned()], &bad).unwrap_err();
-        assert!(error.contains("quote_currency"), "unexpected error: {error}");
+        assert!(
+            error.contains("quote_currency"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]

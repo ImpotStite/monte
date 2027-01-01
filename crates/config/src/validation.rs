@@ -357,46 +357,22 @@ pub(crate) fn validate_lookaheads(
 
         match lookahead_type.as_str() {
             "TimeLookahead" => {
-                validate_signal_ref_param(
-                    &lookahead.params,
-                    &path,
-                    "signal",
-                    signal_ids,
-                    errors,
-                );
+                validate_signal_ref_param(&lookahead.params, &path, "signal", signal_ids, errors);
                 validate_positive_param(&lookahead.params, &path, "seconds", errors);
             }
             "TradeCountLookahead" | "BBOPriceChangeLookahead" | "BBOQuantityChangeLookahead" => {
-                validate_signal_ref_param(
-                    &lookahead.params,
-                    &path,
-                    "signal",
-                    signal_ids,
-                    errors,
-                );
+                validate_signal_ref_param(&lookahead.params, &path, "signal", signal_ids, errors);
                 validate_string_param(&lookahead.params, &path, "instrument", errors);
                 validate_positive_integer_param(&lookahead.params, &path, "length", errors);
             }
             "VolumeLookahead" => {
-                validate_signal_ref_param(
-                    &lookahead.params,
-                    &path,
-                    "signal",
-                    signal_ids,
-                    errors,
-                );
+                validate_signal_ref_param(&lookahead.params, &path, "signal", signal_ids, errors);
                 validate_string_param(&lookahead.params, &path, "instrument", errors);
                 validate_positive_param(&lookahead.params, &path, "volume", errors);
             }
             "SignalLookahead" => {
                 for field in ["observation_signal", "clock_signal", "threshold_signal"] {
-                    validate_signal_ref_param(
-                        &lookahead.params,
-                        &path,
-                        field,
-                        signal_ids,
-                        errors,
-                    );
+                    validate_signal_ref_param(&lookahead.params, &path, field, signal_ids, errors);
                 }
             }
             other => errors.push(ValidationError::new(
@@ -556,7 +532,10 @@ fn validate_quoter_venue_rules(
                 })
             });
         if let Some(message) = message {
-            errors.push(ValidationError::new(format!("{path}.price_change_mode"), message));
+            errors.push(ValidationError::new(
+                format!("{path}.price_change_mode"),
+                message,
+            ));
         }
     }
     if capabilities.requires_post_only && !quoter.post_only {
@@ -855,13 +834,7 @@ pub(crate) fn validate_samplers(
                     signal_ids,
                     errors,
                 );
-                validate_signal_ref_param(
-                    &sampler.params,
-                    &path,
-                    "threshold",
-                    signal_ids,
-                    errors,
-                );
+                validate_signal_ref_param(&sampler.params, &path, "threshold", signal_ids, errors);
                 match sampler.params.get("mode").and_then(Value::as_str) {
                     Some("absolute" | "relative") => {}
                     Some(other) => errors.push(ValidationError::new(
@@ -953,11 +926,7 @@ pub(crate) fn validate_feed_settings(
             ));
         }
         if let Some(seconds) = settings.max_feed_silence_seconds {
-            validate_silence_limit(
-                format!("{owner}.max_feed_silence_seconds"),
-                seconds,
-                errors,
-            );
+            validate_silence_limit(format!("{owner}.max_feed_silence_seconds"), seconds, errors);
         }
         if let Some(channel) = &settings.archive_channel {
             let valid = !channel.is_empty()
@@ -1375,9 +1344,7 @@ pub(crate) fn validate_venue(venue: &VenueConfig, errors: &mut Vec<ValidationErr
         VenueConfig::Ondo(config) => config.validate(errors),
         VenueConfig::Qfex(config) => crate::venues::qfex::validate_qfex_venue(config, errors),
         VenueConfig::Kalshi(config) => crate::venues::kalshi::validate_kalshi_venue(config, errors),
-        VenueConfig::Travix(config) => {
-            crate::venues::travix::validate_travix_venue(config, errors)
-        }
+        VenueConfig::Travix(config) => crate::venues::travix::validate_travix_venue(config, errors),
         VenueConfig::Polymarket(config) => {
             crate::venues::polymarket::validate_polymarket_venue(config, errors)
         }
@@ -1448,7 +1415,10 @@ pub(crate) fn validate_whole_leverage(leverage: Option<f64>, errors: &mut Vec<Va
     }
 }
 
-pub(crate) fn validate_env_names(fields: &[(Option<&str>, &str)], errors: &mut Vec<ValidationError>) {
+pub(crate) fn validate_env_names(
+    fields: &[(Option<&str>, &str)],
+    errors: &mut Vec<ValidationError>,
+) {
     for &(name, field) in fields {
         if name.is_some_and(|name| !is_env_name(name)) {
             errors.push(ValidationError::new(

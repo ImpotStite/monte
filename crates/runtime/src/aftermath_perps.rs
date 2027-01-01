@@ -18,13 +18,6 @@ use monte_config::{
 use monte_execution::ExecutionError;
 use monte_market_data::aftermath_perps::fetch_market_definition;
 use monte_strategy::OrderSizeRules;
-use monte_venues::sui::chain::objects::{MAINNET_GRAPHQL, ObjectReader};
-use monte_venues::sui::chain::{AftermathStreamConfig, SuiFeedMode};
-use monte_venues::sui::exec::{
-    Address, Executor, GasLimits, GrpcTransport, HybridPqMultisigSigner, MlDsa65Signer, Ptb,
-    Signer, SubmitPolicy, SuiAccountSigner, Transport, apply_net_gas_cost,
-    assemble_address_balance,
-};
 use monte_venues::aftermath_perps::balances::fetch_account_snapshot_blocking;
 use monte_venues::aftermath_perps::definition::{
     DEFAULT_API_URL as DEFAULT_AFPERPS_API_URL, MarketDefinition,
@@ -47,6 +40,13 @@ use monte_venues::resting_at_startup::{
     RestingAtStartup, RestingOrders, cancel_resting_at_startup,
 };
 use monte_venues::strategy_key;
+use monte_venues::sui::chain::objects::{MAINNET_GRAPHQL, ObjectReader};
+use monte_venues::sui::chain::{AftermathStreamConfig, SuiFeedMode};
+use monte_venues::sui::exec::{
+    Address, Executor, GasLimits, GrpcTransport, HybridPqMultisigSigner, MlDsa65Signer, Ptb,
+    Signer, SubmitPolicy, SuiAccountSigner, Transport, apply_net_gas_cost,
+    assemble_address_balance,
+};
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -85,8 +85,9 @@ pub fn parse_sui_signer(raw: &str) -> Result<SuiAccountSigner, String> {
 /// ML-DSA-65 accounts.
 pub fn load_sui_signer(env_name: &str) -> Result<SuiAccountSigner, RuntimeBuildError> {
     let raw = strategy_key::from_env_named(env_name).map_err(RuntimeBuildError::Venue)?;
-    parse_sui_signer(&raw)
-        .map_err(|err| RuntimeBuildError::Venue(format!("invalid Sui signing key in {env_name}: {err}")))
+    parse_sui_signer(&raw).map_err(|err| {
+        RuntimeBuildError::Venue(format!("invalid Sui signing key in {env_name}: {err}"))
+    })
 }
 
 /// Loads a single-key (Ed25519 or ML-DSA-65) or 2-of-2 Hybrid Ed25519 + ML-DSA-65
@@ -177,10 +178,10 @@ fn build_deployment(venue: &AftermathPerpsVenueConfig) -> Result<Deployment, Run
         venue.call_package_override.as_deref(),
         venue.package_version_override,
     ) {
-        (Some(pkg), Some(version)) => Ok(base.with_package_override(
-            parse_address(pkg, "venue.call_package_override")?,
-            version,
-        )),
+        (Some(pkg), Some(version)) => {
+            Ok(base
+                .with_package_override(parse_address(pkg, "venue.call_package_override")?, version))
+        }
         (None, None) => Ok(base),
         _ => Err(RuntimeBuildError::InvalidField {
             field: "venue.call_package_override",
@@ -303,13 +304,8 @@ pub fn build_aftermath_perps_live_venue(
         let ch_obj = transport.object(market_addr).await.map_err(|err| {
             RuntimeBuildError::Venue(format!("cannot read ClearingHouse {market_addr}: {err}"))
         })?;
-        let (base_feed_addr, collat_feed_addr) = resolve_price_feeds(
-            venue,
-            &deployment,
-            &graphql_url,
-            &ch_obj,
-        )
-        .await?;
+        let (base_feed_addr, collat_feed_addr) =
+            resolve_price_feeds(venue, &deployment, &graphql_url, &ch_obj).await?;
         let base_feed_obj = transport.object(base_feed_addr).await.map_err(|err| {
             RuntimeBuildError::Venue(format!(
                 "cannot read base PriceFeedStorage {base_feed_addr}: {err}"
@@ -352,14 +348,11 @@ pub fn build_aftermath_perps_live_venue(
             .chain_id()
             .await
             .map_err(|err| RuntimeBuildError::Venue(format!("cannot read Sui chain ID: {err}")))?;
-        let balance_mist = transport
-            .sui_address_balance(sender)
-            .await
-            .map_err(|err| {
-                RuntimeBuildError::Venue(format!(
-                    "cannot read SUI address balance for {sender}: {err}"
-                ))
-            })?;
+        let balance_mist = transport.sui_address_balance(sender).await.map_err(|err| {
+            RuntimeBuildError::Venue(format!(
+                "cannot read SUI address balance for {sender}: {err}"
+            ))
+        })?;
         let seed_nonce = SuiAccountSigner::random_nonce_seed().map_err(|err| {
             RuntimeBuildError::Venue(format!("cannot seed Sui transaction nonce: {err}"))
         })?;
@@ -390,9 +383,10 @@ pub fn build_aftermath_perps_live_venue(
     const DYNAMIC_MAX_GAS_PRICE_CEILING_MIST: u64 = 50_000;
     let max_price = match venue.gas_price_mist {
         Some(explicit) => explicit.max(DEFAULT_MAX_GAS_PRICE_MIST),
-        None => context
-            .reference_gas_price
-            .clamp(DEFAULT_MAX_GAS_PRICE_MIST, DYNAMIC_MAX_GAS_PRICE_CEILING_MIST),
+        None => context.reference_gas_price.clamp(
+            DEFAULT_MAX_GAS_PRICE_MIST,
+            DYNAMIC_MAX_GAS_PRICE_CEILING_MIST,
+        ),
     };
     let gas_limits = GasLimits {
         max_budget: venue.max_gas_budget_mist,
@@ -457,7 +451,9 @@ pub fn build_aftermath_perps_live_venue(
             venue.max_gas_budget_mist,
             startup_ptb,
         )
-        .map_err(|err| RuntimeBuildError::Venue(format!("startup preparation PTB failed: {err}")))?;
+        .map_err(|err| {
+            RuntimeBuildError::Venue(format!("startup preparation PTB failed: {err}"))
+        })?;
         context.initial_sui_balance_mist =
             apply_net_gas_cost(context.initial_sui_balance_mist, execution.gas.net_cost());
     }
@@ -470,7 +466,12 @@ pub fn build_aftermath_perps_live_venue(
         AftermathFeedMode::Finalized => SuiFeedMode::Finalized,
         AftermathFeedMode::Executed => SuiFeedMode::Executed,
     };
-    let stream_config = match venue.stream_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let stream_config = match venue
+        .stream_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(endpoint) => {
             let api_key = match venue.stream_api_key_env.as_deref() {
                 Some(env_name) => {

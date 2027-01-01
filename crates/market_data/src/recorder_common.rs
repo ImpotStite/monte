@@ -4,10 +4,10 @@
 //! identical apart from the venue named in error text, which is now an
 //! argument, so a fix to one (an alias, a bound) reaches every venue.
 
-use monte_core::Side;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use apache_avro::{Codec, ZstandardSettings, types::Value};
 use chrono::Utc;
+use monte_core::Side;
 use serde::de::{self, Deserialize, Deserializer, SeqAccess, Visitor};
 use serde_json::{Value as JsonValue, value::RawValue};
 use std::{borrow::Cow, collections::HashSet, env, fmt, path::PathBuf, time::Duration};

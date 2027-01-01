@@ -151,7 +151,9 @@ impl Rest {
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
         let what = path.split('?').next().unwrap_or(path);
-        let (status, body) = self.send(self.http.get(format!("{}{path}", self.base))).await?;
+        let (status, body) = self
+            .send(self.http.get(format!("{}{path}", self.base)))
+            .await?;
         match self.answer(status, &body) {
             Answer::Acknowledged(_) => {
                 serde_json::from_str(&body).map_err(|error| format!("bad Arcus {what}: {error}"))
@@ -160,7 +162,13 @@ impl Rest {
         }
     }
 
-    async fn post(&self, path: &str, body: String, timestamp: u64, signature: String) -> Result<Answer, String> {
+    async fn post(
+        &self,
+        path: &str,
+        body: String,
+        timestamp: u64,
+        signature: String,
+    ) -> Result<Answer, String> {
         let request = self
             .http
             .post(format!("{}{path}", self.base))
@@ -174,7 +182,11 @@ impl Rest {
     }
 
     fn account_query(&self) -> String {
-        format!("address={}&accountIndex={}", self.account.address(), self.account.index)
+        format!(
+            "address={}&accountIndex={}",
+            self.account.address(),
+            self.account.index
+        )
     }
 
     pub(super) async fn market(&self, name: &str) -> Result<MarketInfo, String> {
@@ -235,8 +247,10 @@ impl Rest {
 
     /// Every open order on the account, in any market, newest first.
     pub(super) async fn open_orders(&self) -> Result<Vec<OrderRow>, String> {
-        self.pages("openOrders", None, |row: &OrderRow| (row.order_id.clone(), row.created_at))
-            .await
+        self.pages("openOrders", None, |row: &OrderRow| {
+            (row.order_id.clone(), row.created_at)
+        })
+        .await
     }
 
     /// Every order updated since `from_us`, newest first.
@@ -318,7 +332,9 @@ impl Rest {
             equity: String,
         }
         let path = format!("/v1/account?{}", self.account_query());
-        self.get::<Account>(&path).await.map(|account| account.equity)
+        self.get::<Account>(&path)
+            .await
+            .map(|account| account.equity)
     }
 
     pub(super) async fn cancel(&self, market_id: u32, order_id: &str) -> Result<Answer, String> {
@@ -331,12 +347,17 @@ impl Rest {
             order_id,
         };
         let body = serde_json::to_string(&body).expect("serializes to a String");
-        self.post("/v1/cancelOrder", body, timestamp, self.key.sign(&message)).await
+        self.post("/v1/cancelOrder", body, timestamp, self.key.sign(&message))
+            .await
     }
 
     /// Have the venue cancel every order in the market at `at_us` (epoch
     /// microseconds) unless this is sent again first, or disarm it.
-    pub(super) async fn set_switch(&self, market_id: u32, at_us: Option<u64>) -> Result<(), String> {
+    pub(super) async fn set_switch(
+        &self,
+        market_id: u32,
+        at_us: Option<u64>,
+    ) -> Result<(), String> {
         let body = SwitchPayload {
             account_index: self.account.index,
             address: self.account.address(),
@@ -345,8 +366,13 @@ impl Rest {
         };
         let body = serde_json::to_string(&body).expect("serializes to a String");
         let timestamp = self.clock.next();
-        let signature = self.key.sign(&action_message("scheduleCancel", &body, timestamp));
-        match self.post("/v1/scheduleCancel", body, timestamp, signature).await? {
+        let signature = self
+            .key
+            .sign(&action_message("scheduleCancel", &body, timestamp));
+        match self
+            .post("/v1/scheduleCancel", body, timestamp, signature)
+            .await?
+        {
             Answer::Acknowledged(_) => Ok(()),
             refused => Err(format!("Arcus scheduleCancel refused: {refused:?}")),
         }

@@ -24,14 +24,16 @@ mod recorder_tests;
 use anyhow::{Context, Result, bail};
 use dotenvy::dotenv;
 use monte_venues::sui::chain::objects::ObjectReader;
-use monte_venues::sui::chain::{AftermathExecutedFeed, AftermathStreamConfig, CheckpointFeed, SuiLiveFeed};
+use monte_venues::sui::chain::{
+    AftermathExecutedFeed, AftermathStreamConfig, CheckpointFeed, SuiLiveFeed,
+};
 use std::env;
 
 use crate::sui_onchain::run::{RunConfig, run};
 use crate::sui_onchain::source::GrpcCheckpointSource;
 
-pub use self::config::fetch_market_definition;
 use self::config::Config;
+pub use self::config::fetch_market_definition;
 use self::venue::AftermathPerpsVenue;
 
 /// Top-level archive directory name under `MARKET_DATA_ROOT`.

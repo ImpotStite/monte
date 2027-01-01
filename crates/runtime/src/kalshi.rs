@@ -64,8 +64,8 @@ pub fn kalshi_shutdown_grace(venue: &KalshiVenueConfig) -> Duration {
 pub fn kalshi_credentials(venue: &KalshiVenueConfig) -> Result<KalshiCredentials, String> {
     let key_env = venue.api_key_env();
     let pem_env = venue.private_key_env();
-    let api_key_id = std::env::var(key_env)
-        .map_err(|_| format!("missing Kalshi API key env var {key_env}"))?;
+    let api_key_id =
+        std::env::var(key_env).map_err(|_| format!("missing Kalshi API key env var {key_env}"))?;
     let private_key_pem = std::env::var(pem_env)
         .map_err(|_| format!("missing Kalshi private key env var {pem_env}"))?;
     if api_key_id.trim().is_empty() {

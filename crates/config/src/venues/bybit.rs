@@ -132,13 +132,11 @@ pub(crate) fn validate_bybit_venue(venue: &BybitVenueConfig, errors: &mut Vec<Va
                     ));
                 }
             }
-            if let Some(leverage) = validate_positive_option(venue.leverage, "venue.leverage", errors)
+            if let Some(leverage) =
+                validate_positive_option(venue.leverage, "venue.leverage", errors)
                 && leverage < 1.0
             {
-                errors.push(ValidationError::new(
-                    "venue.leverage",
-                    "must be at least 1",
-                ));
+                errors.push(ValidationError::new("venue.leverage", "must be at least 1"));
             }
             if venue.target_base_quantity.is_some() {
                 errors.push(ValidationError::new(

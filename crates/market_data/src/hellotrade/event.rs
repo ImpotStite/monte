@@ -1,8 +1,8 @@
 //! Receive-ordered normalization shared by recording and historical replay.
+use anyhow::{Context, Result, bail, ensure};
 use monte_core::{InstrumentId, Side};
 use monte_engine::{BookSnapshot, MarketDataUpdate};
 use monte_feed::{FeedBookLevel, TradeUpdate};
-use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -281,10 +281,7 @@ fn levels(value: &Value, descending: bool) -> Result<Vec<Level>> {
     parse_typed_levels(&raw, descending)
 }
 
-fn parse_typed_levels(
-    raw: &[(&str, &str, Option<&str>)],
-    descending: bool,
-) -> Result<Vec<Level>> {
+fn parse_typed_levels(raw: &[(&str, &str, Option<&str>)], descending: bool) -> Result<Vec<Level>> {
     let mut out = Vec::with_capacity(raw.len());
     for &(price_s, qty_s, orders_s) in raw {
         let price = price_s.parse::<f64>()?;

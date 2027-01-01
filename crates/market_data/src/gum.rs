@@ -206,20 +206,26 @@ impl SequencedObuVenue for Gum {
         match frame.r#type {
             "orderbook" => {
                 let book: Book = serde_json::from_str(data)?;
-                ensure!(book.cache_age_ms.is_none_or(|age| age >= 0), "negative Gum cache age");
-                Ok(ParsedMessage::CachedImage(ObuUpdate {
-                    pair: book.symbol.into(),
-                    depth: DEPTH,
-                    incremental: false,
-                    full: true,
-                    first_update_id: None,
-                    first_seq: 0,
-                    last_seq: 0,
-                    timestamp_ns: ns(book.timestamp, 1_000_000_000)?,
-                    event_timestamp_ns: Some(ns(frame.ts, 1_000_000)?),
-                    bids: levels(book.bids)?,
-                    asks: levels(book.asks)?,
-                }, book.cache_age_ms))
+                ensure!(
+                    book.cache_age_ms.is_none_or(|age| age >= 0),
+                    "negative Gum cache age"
+                );
+                Ok(ParsedMessage::CachedImage(
+                    ObuUpdate {
+                        pair: book.symbol.into(),
+                        depth: DEPTH,
+                        incremental: false,
+                        full: true,
+                        first_update_id: None,
+                        first_seq: 0,
+                        last_seq: 0,
+                        timestamp_ns: ns(book.timestamp, 1_000_000_000)?,
+                        event_timestamp_ns: Some(ns(frame.ts, 1_000_000)?),
+                        bids: levels(book.bids)?,
+                        asks: levels(book.asks)?,
+                    },
+                    book.cache_age_ms,
+                ))
             }
             "trades" => {
                 let trade: Trade = serde_json::from_str(data)?;

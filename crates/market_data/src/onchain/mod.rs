@@ -24,9 +24,9 @@ pub(crate) mod test_chain;
 pub(crate) mod window_writer;
 
 use crate::evm_rpc::{EvmRpcClient, RpcLog};
-use monte_engine::MarketDataUpdate;
 use anyhow::Result;
 use apache_avro::{Schema, types::Value as AvroValue};
+use monte_engine::MarketDataUpdate;
 use serde_json::Value as JsonValue;
 use std::path::Path;
 
@@ -283,8 +283,7 @@ pub(crate) trait OnchainVenue {
     /// from its own archive under `root`: the newest snapshot at or before the
     /// target, with the archived increments after it replayed forward.
     /// `None` when there is nothing to recover, and recording starts empty.
-    async fn seed(&self, root: &Path, target: SeedTarget<'_>)
-    -> Result<Option<Seed<Self::State>>>;
+    async fn seed(&self, root: &Path, target: SeedTarget<'_>) -> Result<Option<Seed<Self::State>>>;
 
     /// Apply one block's logs, in chain order, to the book. A market in
     /// `held` must be left as it is, with no rows or live updates: its book

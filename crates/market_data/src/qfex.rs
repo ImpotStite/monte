@@ -18,13 +18,13 @@ use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
 };
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
-use crate::recorder_output;
 use crate::recorder_common::{
     AvroCodecChoice, ShutdownSignal, WsLevel, WsStr, env_var_any, initial_lookback_env,
     market_data_root_env, now_timestamp_ns, optional_long_value, optional_string_value,
     parse_buy_sell_side, parse_decimal_f64, parse_segment_duration_env, rest_client,
     run_seconds_env,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{
     DEFAULT_SILENCE_LIMIT, connect_websocket, drain_ready_frames, skip_interval,
 };
@@ -234,7 +234,10 @@ fn encode_avro_event(
     Value::Record(vec![
         ("eventType".to_string(), event_type),
         ("sequenceNumber".to_string(), Value::Long(sequence_number)),
-        ("sourceSequence".to_string(), optional_long_value(source_sequence)),
+        (
+            "sourceSequence".to_string(),
+            optional_long_value(source_sequence),
+        ),
         ("timestampNs".to_string(), Value::Long(timestamp_ns)),
         (
             "receivedTimestampNs".to_string(),
@@ -269,7 +272,10 @@ fn new_background(
             ("stream".to_string(), "events".to_string()),
             ("symbol".to_string(), market.instrument_symbol.clone()),
             ("venue_symbol".to_string(), market.venue_symbol.clone()),
-            ("market_definition".to_string(), market.definition_json.clone()),
+            (
+                "market_definition".to_string(),
+                market.definition_json.clone(),
+            ),
         ],
         recording_start_ns,
         segment_duration,
@@ -498,9 +504,7 @@ impl App {
         if let Some(seq) = header.sequence {
             if let Some(prev) = self.last_source_sequence {
                 if seq <= prev {
-                    eprintln!(
-                        "QFEX MDS duplicate/out-of-order sequence: last={prev}, got={seq}"
-                    );
+                    eprintln!("QFEX MDS duplicate/out-of-order sequence: last={prev}, got={seq}");
                 } else if seq > prev.saturating_add(1) {
                     eprintln!(
                         "QFEX MDS sequence gap: expected {}, got {} (missed {} frames); \
@@ -576,9 +580,11 @@ impl App {
         if timestamp_ns < self.min_event_timestamp_ns {
             return Ok(());
         }
-        let (Some(price_raw), Some(size_raw), Some(side_raw)) =
-            (frame.price.as_ref(), frame.size.as_ref(), frame.side.as_ref())
-        else {
+        let (Some(price_raw), Some(size_raw), Some(side_raw)) = (
+            frame.price.as_ref(),
+            frame.size.as_ref(),
+            frame.side.as_ref(),
+        ) else {
             eprintln!("QFEX MDS malformed trade frame missing price/size/side: {text}");
             return Ok(());
         };
@@ -588,10 +594,7 @@ impl App {
             return Ok(());
         }
         let side = parse_buy_sell_side(VENUE, side_raw.0.as_ref())?;
-        let trade_id = frame
-            .trade_id
-            .map(|s| s.0.into_owned())
-            .unwrap_or_default();
+        let trade_id = frame.trade_id.map(|s| s.0.into_owned()).unwrap_or_default();
         let payload = QfexPayload::Trade {
             side,
             price,
@@ -691,10 +694,8 @@ mod tests {
 
     #[test]
     fn records_and_replays_level2_and_trade() {
-        let dir = std::env::temp_dir().join(format!(
-            "monte-qfex-recorder-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("monte-qfex-recorder-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (nats_url, payloads) = crate::test_env::capturing_nats();
@@ -781,9 +782,9 @@ mod tests {
                 Some(1_797_057_470_455_053_450)
             );
             match &trade_update.payload {
-                MarketDataUpdatePayload::PublicTrade(monte_engine::PublicTradeUpdate::TradeUpdate(
-                    trade,
-                )) => {
+                MarketDataUpdatePayload::PublicTrade(
+                    monte_engine::PublicTradeUpdate::TradeUpdate(trade),
+                ) => {
                     assert_eq!(trade.side, Side::Buy);
                     assert_eq!(trade.price, 127.96);
                     assert_eq!(trade.size, 1.5);

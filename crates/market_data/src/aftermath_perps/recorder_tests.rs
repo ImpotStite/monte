@@ -12,11 +12,11 @@ use monte_engine::{
     AftermathPerpsSourceEventType, CancelOrderUpdate, MarketDataPacket, MarketDataUpdate,
     MarketDataUpdatePayload, OrderUpdate, PublicTradeUpdate, SourceEventType, TradeOrderUpdate,
 };
-use monte_venues::sui::chain::{ChainEvent, CheckpointEvents};
 use monte_venues::aftermath_perps::definition::{
     DEFINITION_SCHEMA_VERSION, MarketDefinition, RAW_DECIMALS, VENUE,
 };
 use monte_venues::evm::market_definition::MarketKind;
+use monte_venues::sui::chain::{ChainEvent, CheckpointEvents};
 
 use crate::onchain::engine::EngineSettings;
 use crate::onchain::live::LiveSink;

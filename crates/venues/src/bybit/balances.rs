@@ -36,8 +36,8 @@ pub(crate) fn read_bybit_balances(
     api_key: &str,
     api_secret: &str,
 ) -> Result<Vec<WalletBalance>> {
-    let signer = crate::bybit::signing::BybitSigner::new(api_key, api_secret)
-        .map_err(EvmError::new)?;
+    let signer =
+        crate::bybit::signing::BybitSigner::new(api_key, api_secret).map_err(EvmError::new)?;
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()

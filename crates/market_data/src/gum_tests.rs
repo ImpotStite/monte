@@ -138,7 +138,11 @@ fn live_and_replay_agree_and_a_print_leaves_the_book_alone() {
         vec![
             vec![book(json!([[100.0, 3.0], [99.0, 1.0]]))],
             // The image that shows the fills comes first, in the same read.
-            vec![book(json!([[100.0, 2.0]])), fill("0.4", seconds - 10), fill("0.6", seconds)],
+            vec![
+                book(json!([[100.0, 2.0]])),
+                fill("0.4", seconds - 10),
+                fill("0.6", seconds),
+            ],
         ],
     ));
     with_recorder_env(
@@ -175,19 +179,30 @@ fn live_and_replay_agree_and_a_print_leaves_the_book_alone() {
                 .unwrap();
             let kinds: Vec<usize> = replay.iter().map(|packet| packet.updates().len()).collect();
             assert_eq!(kinds, [1, 3]);
-            let clocks: Vec<_> = replay.iter().flat_map(|packet| packet.updates())
-                .map(|update| update.header.venue_timestamp_ns).collect();
+            let clocks: Vec<_> = replay
+                .iter()
+                .flat_map(|packet| packet.updates())
+                .map(|update| update.header.venue_timestamp_ns)
+                .collect();
             let ns = seconds as u64 * 1_000_000_000;
-            assert_eq!(clocks, [Some(ns), Some(ns), Some(ns - 10_000_000_000), Some(ns)]);
+            assert_eq!(
+                clocks,
+                [Some(ns), Some(ns), Some(ns - 10_000_000_000), Some(ns)]
+            );
 
-            let live_clocks: Vec<_> = live.iter()
+            let live_clocks: Vec<_> = live
+                .iter()
                 .flat_map(|env| env.packet.as_ref().unwrap().updates())
-                .map(|update| update.header.venue_timestamp_ns).collect();
+                .map(|update| update.header.venue_timestamp_ns)
+                .collect();
             assert_eq!(live_clocks, clocks);
             for (update, time) in replay[1].updates()[1..].iter().zip([seconds - 10, seconds]) {
                 let monte_feed::MarketDataUpdatePayload::PublicTrade(
-                    monte_feed::PublicTradeUpdate::Gum(fill)
-                ) = &update.payload else { panic!("missing Gum metadata") };
+                    monte_feed::PublicTradeUpdate::Gum(fill),
+                ) = &update.payload
+                else {
+                    panic!("missing Gum metadata")
+                };
                 assert_eq!(fill.trade_id, format!("tx{time}"));
                 assert_eq!(fill.buyer, "maker");
                 assert_eq!(fill.seller, "taker");

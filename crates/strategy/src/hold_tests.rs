@@ -167,10 +167,11 @@ fn hold_preserves_reduce_only_and_filters_direct_submissions() {
     engine
         .strategy
         .set_position_for_instrument(&"KURU1.MONUSDC".into(), 1.0);
-    engine
-        .strategy
-        .state
-        .set_mode(StrategyMode::ReducePosition, ModeChangeCause::ControlCommand, "operator");
+    engine.strategy.state.set_mode(
+        StrategyMode::ReducePosition,
+        ModeChangeCause::ControlCommand,
+        "operator",
+    );
     let sell = quoter_submit(Side::Sell, 101.0);
     assert!(engine.strategy.gate_intent(sell.clone(), None).is_none());
     assert!(

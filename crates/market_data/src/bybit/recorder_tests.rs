@@ -109,11 +109,13 @@ fn a_close_frame_on_one_category_ends_the_recorder() {
         &[("spot", "BTCUSDT"), ("linear", "BTCUSDT")],
         (&spot.url, &linear.url),
         None,
-        |_| crate::test_env::assert_recorder_stops(
-            &runtime,
-            run_from_env,
-            "Bybit spot websocket closed by the venue",
-        ),
+        |_| {
+            crate::test_env::assert_recorder_stops(
+                &runtime,
+                run_from_env,
+                "Bybit spot websocket closed by the venue",
+            )
+        },
     );
 }
 
@@ -405,11 +407,13 @@ fn a_silent_connection_ends_the_recorder() {
         &[("linear", "BTCUSDT")],
         ("ws://unused", &linear.url),
         Some("perp"),
-        |_| crate::test_env::assert_recorder_stops(
-            &runtime,
-            run_from_env,
-            "Bybit linear websocket silent for",
-        ),
+        |_| {
+            crate::test_env::assert_recorder_stops(
+                &runtime,
+                run_from_env,
+                "Bybit linear websocket silent for",
+            )
+        },
     );
 }
 
@@ -979,7 +983,7 @@ fn losing_either_lane_reconnects_both_in_process() {
     use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
     use crate::test_env::{
         Hangup, LaneSession, assert_both_lanes_make_health, assert_live_replay_equivalence,
-        capturing_nats, captured_envelopes, frames, parity_signals, reconnect_books,
+        captured_envelopes, capturing_nats, frames, parity_signals, reconnect_books,
         reconnecting_lanes,
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -995,17 +999,18 @@ fn losing_either_lane_reconnects_both_in_process() {
     };
     let deep = |seq: i64, snapshot: bool| book(200, seq, snapshot, 100 + seq);
     let touch = |seq: i64| book(1, seq, true, 100 + seq);
-    let with = |url: &str, vars: &[(&str, Option<&str>)], body: &mut dyn FnMut(&std::path::Path)| {
-        with_bybit_vars(
-            &runtime,
-            "bybit_reconnect",
-            &[("linear", "DOGEUSDT")],
-            ("ws://unused", url),
-            Some("perp"),
-            vars,
-            |root| body(root),
-        );
-    };
+    let with =
+        |url: &str, vars: &[(&str, Option<&str>)], body: &mut dyn FnMut(&std::path::Path)| {
+            with_bybit_vars(
+                &runtime,
+                "bybit_reconnect",
+                &[("linear", "DOGEUSDT")],
+                ("ws://unused", url),
+                Some("perp"),
+                vars,
+                |root| body(root),
+            );
+        };
     let sessions = vec![
         LaneSession {
             deep: frames([deep(10, true)]),
@@ -1033,33 +1038,49 @@ fn losing_either_lane_reconnects_both_in_process() {
         let before_ns = now_timestamp_ns().unwrap() - 60_000_000_000;
         let error = run_until_done(&runtime, run_from_env).expect_err("gave up");
         let after_ns = now_timestamp_ns().unwrap() + 60_000_000_000;
-        assert_eq!(error.to_string(), "gave up after 3 reconnects in a row", "{error:#}");
-        assert_eq!(socket.connections.load(Ordering::SeqCst), 4, "two lanes, twice");
+        assert_eq!(
+            error.to_string(),
+            "gave up after 3 reconnects in a row",
+            "{error:#}"
+        );
+        assert_eq!(
+            socket.connections.load(Ordering::SeqCst),
+            4,
+            "two lanes, twice"
+        );
 
         let rows = reconnect_books(&root.join("market_data/bybit/linear/events/DOGEUSDT"));
         assert_eq!(
             rows,
             [
-                "Snapshot [110.0]", "L2Update []", "Snapshot []",
-                "Snapshot [120.0]", "L2Update []", "Snapshot []",
+                "Snapshot [110.0]",
+                "L2Update []",
+                "Snapshot []",
+                "Snapshot [120.0]",
+                "L2Update []",
+                "Snapshot []",
             ]
         );
         let instrument = monte_core::InstrumentId::from("BYBIT.DOGEUSDTP");
         let live = captured_envelopes(&payloads, instrument.as_str(), rows.len());
-        let replay =
-            crate::replay::HistoricalMarketDataReader::new(Some(root.join("market_data")))
-                .unwrap()
-                .load_packets(&instrument, before_ns as u64, after_ns as u64)
-                .unwrap();
+        let replay = crate::replay::HistoricalMarketDataReader::new(Some(root.join("market_data")))
+            .unwrap()
+            .load_packets(&instrument, before_ns as u64, after_ns as u64)
+            .unwrap();
         let signals = parity_signals(instrument.as_str());
         assert_live_replay_equivalence(instrument, live, replay, &signals);
     });
 
     let healthy = (frames([deep(10, true)]), frames([touch(11)]));
     assert_both_lanes_make_health(&runtime, "orderbook.200.", healthy, |url| {
-        let vars = [(RECONNECT_LIMIT_ENV, Some("1")), ("BYBIT_ORDERBOOK_DEPTHS", Some("1,200"))];
+        let vars = [
+            (RECONNECT_LIMIT_ENV, Some("1")),
+            ("BYBIT_ORDERBOOK_DEPTHS", Some("1,200")),
+        ];
         let mut ended = None;
-        with(url, &vars, &mut |_| ended = Some(run_until_done(&runtime, run_from_env)));
+        with(url, &vars, &mut |_| {
+            ended = Some(run_until_done(&runtime, run_from_env))
+        });
         ended.unwrap()
     });
 }

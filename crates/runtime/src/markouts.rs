@@ -147,7 +147,11 @@ impl FillCategory {
             return None;
         };
         let order = engine.order_manager.live_order(internal_order_id)?;
-        Some(Self::new(*liquidity, order.time_in_force, cycle.filled_while_canceling))
+        Some(Self::new(
+            *liquidity,
+            order.time_in_force,
+            cycle.filled_while_canceling,
+        ))
     }
 
     /// A GTC fill of unknown liquidity is not guessed to be passive: it may be
@@ -737,7 +741,12 @@ mod tests {
                 "prop_skew_entry": 0, "prop_skew_exit": 0, "prop_maintain": 0
             })
         };
-        let feeds = ["KURU2.MONUSDC", "KURU1.MONUSDC", "COINBASE.MONUSD", "OKX.MONUSDT"];
+        let feeds = [
+            "KURU2.MONUSDC",
+            "KURU1.MONUSDC",
+            "COINBASE.MONUSD",
+            "OKX.MONUSDT",
+        ];
         let mut config = serde_json::json!({
             "actors": [quoter("Quoter:a", "KURU2.MONUSDC"), quoter("Quoter:b", "KURU1.MONUSDC")],
             "signals": [
@@ -770,7 +779,11 @@ mod tests {
                 "Microprice:pnl_mark_KURU1_MONUSDC",
                 "Microprice:pnl_mark_KURU2_MONUSDC",
             ),
-            (serde_json::json!("Midpoint:ref"), "Midpoint:ref", "Midpoint:ref"),
+            (
+                serde_json::json!("Midpoint:ref"),
+                "Midpoint:ref",
+                "Midpoint:ref",
+            ),
             (
                 serde_json::json!({
                     "KURU1.MONUSDC": "Midpoint:kuru1",
@@ -809,18 +822,30 @@ mod tests {
         // Buy 100 at 2 and sell 10 at 2.5, marked at 3: 100 - 5. The 0s
         // horizon is due at once.
         tick_through(&mut markouts, 10 * SECOND, 11 * SECOND - 1, |_| Some(3.0));
-        assert_eq!(quotes(&markouts), [95.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            quotes(&markouts),
+            [95.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
 
         tick_through(&mut markouts, 11 * SECOND, 11 * SECOND, |_| Some(3.0));
-        assert_eq!(quotes(&markouts), [95.0, 95.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            quotes(&markouts),
+            [95.0, 95.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
 
         // Already marked at 1s, so the new mark only reaches 2s and 4s.
         tick_through(&mut markouts, 11 * SECOND, 14 * SECOND, |_| Some(1.0));
-        assert_eq!(quotes(&markouts), [95.0, 95.0, -85.0, -85.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            quotes(&markouts),
+            [95.0, 95.0, -85.0, -85.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
 
         // The buy is flat at 2; the sell at 2.5 gains 5.
         tick_through(&mut markouts, 14 * SECOND, 266 * SECOND, |_| Some(2.0));
-        assert_eq!(quotes(&markouts), [95.0, 95.0, -85.0, -85.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0]);
+        assert_eq!(
+            quotes(&markouts),
+            [95.0, 95.0, -85.0, -85.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0]
+        );
         assert_eq!(markouts.unmarked_fills(), [0; 10], "every horizon marked");
     }
 
@@ -838,11 +863,17 @@ mod tests {
             0.0,
             Some(2.1),
         );
-        assert_eq!(quotes(&markouts), [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            quotes(&markouts),
+            [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
         assert_eq!(markouts.next_due_ns, 6 * SECOND, "the 1s horizon is next");
 
         tick_through(&mut markouts, 5 * SECOND, 261 * SECOND, |_| Some(1.9));
-        assert_eq!(quotes(&markouts), [-1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(
+            quotes(&markouts),
+            [-1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+        );
         assert_eq!(markouts.unmarked_fills(), [0; 10]);
     }
 
@@ -859,7 +890,10 @@ mod tests {
             (Aggressive, Ioc, AggressiveIoc, AggressiveIoc),
             (Unknown, Ioc, AggressiveIoc, AggressiveIoc),
         ] {
-            assert_eq!(FillCategory::new(liquidity, time_in_force, false), not_canceling);
+            assert_eq!(
+                FillCategory::new(liquidity, time_in_force, false),
+                not_canceling
+            );
             assert_eq!(FillCategory::new(liquidity, time_in_force, true), canceling);
         }
         for (index, category) in FillCategory::ALL.into_iter().enumerate() {
@@ -896,19 +930,44 @@ mod tests {
             let counts = |fills: u64| if marked { (fills, 0) } else { (0, fills) };
             assert_eq!((row.num_fills, row.num_unmarked), counts(3));
             for (category, fills, notional, markout, fee, bps) in [
-                (FillCategory::PassiveNotCanceling, 1, 20.0, 0.0, 0.1, Some(-50.0)),
-                (FillCategory::PassiveCanceling, 1, 25.0, -5.0, 0.2, Some(-2_080.0)),
+                (
+                    FillCategory::PassiveNotCanceling,
+                    1,
+                    20.0,
+                    0.0,
+                    0.1,
+                    Some(-50.0),
+                ),
+                (
+                    FillCategory::PassiveCanceling,
+                    1,
+                    25.0,
+                    -5.0,
+                    0.2,
+                    Some(-2_080.0),
+                ),
                 (FillCategory::AggressiveGtc, 0, 0.0, 0.0, 0.0, None),
-                (FillCategory::AggressiveIoc, 1, 40.0, -20.0, 0.4, Some(-5_100.0)),
+                (
+                    FillCategory::AggressiveIoc,
+                    1,
+                    40.0,
+                    -20.0,
+                    0.4,
+                    Some(-5_100.0),
+                ),
             ] {
                 let part = &row.by_category[&category];
                 assert_eq!((part.num_fills, part.num_unmarked), counts(fills));
-                let expected = if marked { (notional, markout, fee) } else { (0.0, 0.0, 0.0) };
-                assert_eq!((part.notional_quote, part.markout_quote, part.fee_quote), expected);
+                let expected = if marked {
+                    (notional, markout, fee)
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
                 assert_eq!(
-                    part.net_markout_bps.map(f64::round),
-                    bps.filter(|_| marked)
+                    (part.notional_quote, part.markout_quote, part.fee_quote),
+                    expected
                 );
+                assert_eq!(part.net_markout_bps.map(f64::round), bps.filter(|_| marked));
             }
             assert!(!row.by_category.contains_key(&FillCategory::Unknown));
         }
@@ -939,9 +998,18 @@ mod tests {
             assert_eq!((unknown.num_fills, unknown.num_unmarked), expected);
             let parts = || row.by_category.values();
             assert_eq!(parts().count(), FillCategory::ALL.len());
-            assert_eq!(parts().map(|part| part.num_fills).sum::<u64>(), row.num_fills);
-            assert_eq!(parts().map(|part| part.num_unmarked).sum::<u64>(), row.num_unmarked);
-            assert_eq!(parts().map(|part| part.markout_quote).sum::<f64>(), row.markout_quote);
+            assert_eq!(
+                parts().map(|part| part.num_fills).sum::<u64>(),
+                row.num_fills
+            );
+            assert_eq!(
+                parts().map(|part| part.num_unmarked).sum::<u64>(),
+                row.num_unmarked
+            );
+            assert_eq!(
+                parts().map(|part| part.markout_quote).sum::<f64>(),
+                row.markout_quote
+            );
         }
     }
 
@@ -958,7 +1026,10 @@ mod tests {
                 0.75
             })
         });
-        assert_eq!(quotes(&markouts), [0.25, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            quotes(&markouts),
+            [0.25, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
     }
 
     /// The gate that skips a tick with nothing due has to reopen, or scoring
@@ -1027,11 +1098,20 @@ mod tests {
         let mut markouts = FillMarkouts::default();
         markouts.record_fill(0, "A".into(), Side::Buy, 2.0, 100.0, 0.3, Some(2.5));
         markouts.record_fill(0, "A".into(), Side::Sell, 2.5, 10.0, -0.05, Some(2.5));
-        assert_eq!(fees(&markouts), [0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            fees(&markouts),
+            [0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
 
         tick_through(&mut markouts, 0, 2 * SECOND, |_| Some(2.5));
-        assert_eq!(fees(&markouts), [0.25, 0.25, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-        assert_eq!(quotes(&markouts), [50.0, 50.0, 50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            fees(&markouts),
+            [0.25, 0.25, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            quotes(&markouts),
+            [50.0, 50.0, 50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
 
         tick_through(&mut markouts, 2 * SECOND, 257 * SECOND, |_| Some(2.5));
         assert_eq!(fees(&markouts), [0.25; 10]);
@@ -1047,7 +1127,10 @@ mod tests {
         tick_through(&mut markouts, 0, 3 * SECOND - 1, |_| None);
         tick_through(&mut markouts, 3 * SECOND, 257 * SECOND, |_| Some(2.5));
         assert_eq!(markouts.unmarked_fills(), [1, 1, 1, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(fees(&markouts), [0.0, 0.0, 0.0, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4]);
+        assert_eq!(
+            fees(&markouts),
+            [0.0, 0.0, 0.0, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4]
+        );
     }
 
     #[test]

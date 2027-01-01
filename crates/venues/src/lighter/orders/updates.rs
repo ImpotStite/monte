@@ -256,7 +256,10 @@ impl LighterOrders {
                 let error = application_error(tx.event_info);
                 let Some(error) = error.as_deref().filter(|e| !e.is_empty()) else {
                     if let Carried::Place(index) = entry
-                        && let Some(p) = self.orders.get_mut(&index).and_then(|o| o.placement.as_mut())
+                        && let Some(p) = self
+                            .orders
+                            .get_mut(&index)
+                            .and_then(|o| o.placement.as_mut())
                     {
                         p.outcome = Some(if error.is_some() {
                             super::recovery::Outcome::Success

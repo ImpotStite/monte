@@ -433,11 +433,9 @@ fn the_docker_sandbox_starts_the_viewer() {
 #[test]
 fn refuses_non_loopback_bind_without_read_only_or_control_token() {
     for bind in ["0.0.0.0:8787", "[::]:8787", "10.0.0.5:8787"] {
-        let error = ViewerConfig::from_lookup_and_args(
-            |_| None,
-            ["--bind".to_owned(), bind.to_owned()],
-        )
-        .unwrap_err();
+        let error =
+            ViewerConfig::from_lookup_and_args(|_| None, ["--bind".to_owned(), bind.to_owned()])
+                .unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains("refusing to bind"), "{bind}: {message}");
 
@@ -460,11 +458,9 @@ fn refuses_non_loopback_bind_without_read_only_or_control_token() {
     }
 
     for bind in ["127.0.0.1:8787", "[::1]:8787"] {
-        let config = ViewerConfig::from_lookup_and_args(
-            |_| None,
-            ["--bind".to_owned(), bind.to_owned()],
-        )
-        .unwrap();
+        let config =
+            ViewerConfig::from_lookup_and_args(|_| None, ["--bind".to_owned(), bind.to_owned()])
+                .unwrap();
         let token = config.control_token.as_deref().unwrap();
         assert_eq!(token.len(), 64);
         assert!(config.embed_control_token);
@@ -506,7 +502,10 @@ fn strategy_control_requires_matching_control_token_header() {
             body.len()
         ),
     );
-    assert!(missing.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{missing}");
+    assert!(
+        missing.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+        "{missing}"
+    );
     assert!(missing.contains(r#""accepted":false"#));
     assert!(missing.contains("X-Control-Token"));
 
@@ -555,7 +554,10 @@ fn strategy_control_requires_matching_control_token_header() {
         test_config(),
         "OPTIONS /strategy-control HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://127.0.0.1\r\n\r\n",
     );
-    assert!(preflight.starts_with("HTTP/1.1 204 No Content\r\n"), "{preflight}");
+    assert!(
+        preflight.starts_with("HTTP/1.1 204 No Content\r\n"),
+        "{preflight}"
+    );
     assert!(preflight.contains("X-Control-Token"), "{preflight}");
 }
 
@@ -622,7 +624,10 @@ fn index_html_embeds_only_auto_generated_loopback_control_token() {
             test_config(),
             &format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n"),
         );
-        assert!(!rebind.contains(r#"<meta name="live-viewer-control-token""#), "{host}");
+        assert!(
+            !rebind.contains(r#"<meta name="live-viewer-control-token""#),
+            "{host}"
+        );
         assert!(!rebind.contains("test-control-token"), "{host}");
     }
 
@@ -1920,8 +1925,8 @@ fn parses_default_query_flag_and_rejects_header_injection() {
         Some("view=both&markets=KURU2.MONUSDC")
     );
 
-    let blank = ViewerConfig::from_env_and_args(["--default-query".to_owned(), " ? ".to_owned()])
-        .unwrap();
+    let blank =
+        ViewerConfig::from_env_and_args(["--default-query".to_owned(), " ? ".to_owned()]).unwrap();
     assert_eq!(blank.default_query, None);
 
     let err = ViewerConfig::from_env_and_args([
@@ -1935,10 +1940,12 @@ fn parses_default_query_flag_and_rejects_header_injection() {
 #[test]
 fn bare_root_redirects_to_default_query_when_configured() {
     let mut config = test_config();
-    config.default_query =
-        Some("strategies=collapsed&view=both&markets=KURU2.MONUSDC".to_owned());
+    config.default_query = Some("strategies=collapsed&view=both&markets=KURU2.MONUSDC".to_owned());
 
-    let bare = http_exchange(config.clone(), "GET / HTTP/1.1\r\nHost: 127.0.0.1:8787\r\n\r\n");
+    let bare = http_exchange(
+        config.clone(),
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1:8787\r\n\r\n",
+    );
     assert!(bare.starts_with("HTTP/1.1 302 Found\r\n"), "{bare}");
     assert!(
         bare.contains("Location: /?strategies=collapsed&view=both&markets=KURU2.MONUSDC\r\n"),

@@ -191,7 +191,10 @@ impl KnownSide {
     /// What turns this side's levels into those of `fresh`, which agrees with
     /// it wherever both are known.
     fn extended_by(&self, side: Side, fresh: &Self) -> Vec<Level> {
-        let forgotten = self.levels.keys().filter(|price| !fresh.levels.contains_key(price));
+        let forgotten = self
+            .levels
+            .keys()
+            .filter(|price| !fresh.levels.contains_key(price));
         fresh
             .ranked(side)
             .into_iter()
@@ -245,7 +248,13 @@ impl KnownBook {
         )
     }
 
-    fn update(&self, pair: &str, kind: WindowedKind, bids: Vec<Level>, asks: Vec<Level>) -> WindowedUpdate {
+    fn update(
+        &self,
+        pair: &str,
+        kind: WindowedKind,
+        bids: Vec<Level>,
+        asks: Vec<Level>,
+    ) -> WindowedUpdate {
         WindowedUpdate {
             pair: pair.to_owned(),
             kind,

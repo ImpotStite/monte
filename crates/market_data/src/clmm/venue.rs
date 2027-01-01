@@ -452,11 +452,7 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
     /// archived at all, live recording seeds at the block before its configured
     /// start (`START_BLOCK - 1`, or `finalized - 1` when `START_BLOCK` is unset),
     /// or at the finalized head if that is earlier.
-    async fn seed(
-        &self,
-        root: &Path,
-        target: SeedTarget<'_>,
-    ) -> Result<Option<Seed<PoolStates>>> {
+    async fn seed(&self, root: &Path, target: SeedTarget<'_>) -> Result<Option<Seed<PoolStates>>> {
         let mut frontiers = match target {
             SeedTarget::At(at) => vec![Some(at.number); self.pools.len()],
             SeedTarget::ResumeOr(_) => self.archived_frontiers(root)?,
@@ -576,7 +572,8 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
     /// pool that is held or drifted fetches a full state to reconcile its
     /// book, keeping out-of-window liquidity ticks intact.
     async fn verify(&self, state: &mut PoolStates, at: &BlockRef) -> Result<VerifyOutcome> {
-        let timestamp_ns = u64::try_from(at.timestamp_ns).context("negative verify block timestamp")?;
+        let timestamp_ns =
+            u64::try_from(at.timestamp_ns).context("negative verify block timestamp")?;
         let mut outcome = VerifyOutcome::default();
         if !block_is_recent_for_verify(at) {
             if !P::HAS_DYNAMIC_FEES {

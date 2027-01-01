@@ -52,7 +52,10 @@ pub(crate) fn writer_spec(
                 MARKET_DEFINITION_KEY.to_owned(),
                 market.definition_json.clone(),
             ),
-            ("tardis_exchange".to_owned(), market.exchange.as_str().to_owned()),
+            (
+                "tardis_exchange".to_owned(),
+                market.exchange.as_str().to_owned(),
+            ),
             ("tardis_symbol".to_owned(), market.tardis_symbol.clone()),
         ],
         recording_start_ns,

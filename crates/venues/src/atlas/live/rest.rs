@@ -130,9 +130,7 @@ impl Rest {
             match page["nextCursor"].as_str() {
                 Some(next) if !next.is_empty() => {
                     if !seen_cursors.insert(next.to_owned()) {
-                        return Err(format!(
-                            "ATLAS getOpenOrders: repeated nextCursor {next}"
-                        ));
+                        return Err(format!("ATLAS getOpenOrders: repeated nextCursor {next}"));
                     }
                     cursor = Some(next.to_owned());
                 }

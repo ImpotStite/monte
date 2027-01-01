@@ -187,7 +187,10 @@ mod tests {
         ] {
             assert!(sim.on_candle(&bad, Some(1.0)).is_err());
         }
-        assert!(sim.on_candle(&bar(100.0, 110.0, 10.0), Some(f64::NAN)).is_err());
+        assert!(
+            sim.on_candle(&bar(100.0, 110.0, 10.0), Some(f64::NAN))
+                .is_err()
+        );
         let ok = sim.on_candle(&bar(100.0, 110.0, 10.0), None).unwrap();
         assert_eq!(ok.fill_quantity, 1.0);
         assert_eq!(ok.position, 1.0);

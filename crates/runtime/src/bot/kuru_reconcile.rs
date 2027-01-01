@@ -194,9 +194,9 @@ fn reconcile_interval_from_env() -> Result<Duration, CliError> {
     reconcile_interval_from_lookup(|name| match env::var(name) {
         Ok(value) => Ok(Some(value)),
         Err(env::VarError::NotPresent) => Ok(None),
-        Err(env::VarError::NotUnicode(_)) => Err(CliError::Live(format!(
-            "{name} is not valid UTF-8"
-        ))),
+        Err(env::VarError::NotUnicode(_)) => {
+            Err(CliError::Live(format!("{name} is not valid UTF-8")))
+        }
     })
 }
 
@@ -248,9 +248,7 @@ impl Kuru2Reconciler {
         let reconcile_rpc_url = fees::reconcile_rpc_url_from_env(primary_rpc_url)
             .map_err(|error| CliError::Live(error.to_string()))?;
         let target_base_quantity = venue_config.target_base_quantity().ok_or_else(|| {
-            CliError::Live(
-                "venue.target_base_quantity is required for KURU2 reconciliation".into(),
-            )
+            CliError::Live("venue.target_base_quantity is required for KURU2 reconciliation".into())
         })?;
         let context = Arc::clone(&params.kuru2);
         let reader = Kuru2ReconcileReader::new(
@@ -349,9 +347,8 @@ impl Kuru2Reconciler {
                 if is_stopped(&self.stop) {
                     Ok(())
                 } else {
-                    let error = ExecutionError::new(
-                        "KURU2 reconciliation thread exited unexpectedly",
-                    );
+                    let error =
+                        ExecutionError::new("KURU2 reconciliation thread exited unexpectedly");
                     self.fatal_error = Some(error.clone());
                     Err(error)
                 }
@@ -646,8 +643,11 @@ fn check_slot_divergences(
         };
         *slot = Some(entry.order_id);
     }
-    for (slot_idx, ((slot_before, slot_after), chain_order_id)) in
-        before.iter().zip(after.iter()).zip(chain.iter()).enumerate()
+    for (slot_idx, ((slot_before, slot_after), chain_order_id)) in before
+        .iter()
+        .zip(after.iter())
+        .zip(chain.iter())
+        .enumerate()
     {
         // Skip slots that were in flight at either end of the scan or changed
         // locally while the pinned chain read was running.
@@ -900,7 +900,13 @@ mod tests {
         // Settled slot 2 holds order 100 on chain and in SlotBook, but OrderManager closed it.
         let mut out = BTreeMap::new();
         let closed = BTreeSet::new();
-        check_slot_divergences(&snap_before, &snap_after, &chain_ok, Some(&closed), &mut out);
+        check_slot_divergences(
+            &snap_before,
+            &snap_after,
+            &chain_ok,
+            Some(&closed),
+            &mut out,
+        );
         assert!(out.contains_key(&MismatchKey::Slot(2)));
 
         // Settled slot 2 has wrong order_id on-chain (100 vs 101).
@@ -947,7 +953,9 @@ mod tests {
 
         let error = wait_for_fatal(&mut reconciler);
         assert!(
-            error.message().contains("AccountCore base balance mismatch"),
+            error
+                .message()
+                .contains("AccountCore base balance mismatch"),
             "{}",
             error.message()
         );
@@ -972,7 +980,9 @@ mod tests {
         reconciler.update_position(0.0);
         let error = wait_for_fatal(&mut reconciler);
         assert!(
-            error.message().contains("AccountCore base balance mismatch"),
+            error
+                .message()
+                .contains("AccountCore base balance mismatch"),
             "{}",
             error.message()
         );
@@ -1064,13 +1074,8 @@ mod tests {
     #[test]
     fn reconciler_check_health_fails_if_background_thread_panics() {
         let context = test_context(&[]);
-        let mut reconciler = Kuru2Reconciler::spawn_with_source(
-            PanickingSource,
-            context,
-            10.0,
-            0.0,
-            fast_timings(),
-        );
+        let mut reconciler =
+            Kuru2Reconciler::spawn_with_source(PanickingSource, context, 10.0, 0.0, fast_timings());
         let error = wait_for_fatal(&mut reconciler);
         assert!(
             error.message().contains("exited unexpectedly"),

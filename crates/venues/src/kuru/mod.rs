@@ -2970,7 +2970,9 @@ mod tests {
         assert!(err.message().contains("exceeds max_quote_notional"));
         let err = client.submit_limit(limit_request.clone()).unwrap_err();
         assert!(err.message().contains("exceeds max_quote_notional"));
-        let err = client.batch_update(Vec::new(), vec![limit_request]).unwrap_err();
+        let err = client
+            .batch_update(Vec::new(), vec![limit_request])
+            .unwrap_err();
         assert!(err.error.message().contains("exceeds max_quote_notional"));
         assert!(client.inner().calls.is_empty());
     }

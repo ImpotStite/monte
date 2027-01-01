@@ -21,12 +21,12 @@ use crate::live_publish::{
 use crate::local_book::{PrevSequenceCheck, SequenceCheck};
 use crate::merged_book::{DepthSpec, MergedBook, MergedUpdate};
 use crate::recorded_instruments::RECORDED_INSTRUMENTS_ENV;
-use crate::recorder_output;
 use crate::recorder_common::{
     AvroCodecChoice, IMAGE_TICK, env_var_any, initial_lookback_env, market_data_root_env,
     next_image_ns, now_timestamp_ns, optional_long_value, parse_segment_duration_env,
     periodic_images_enabled, run_seconds_env,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{
     Connection, Handled, RateLimited, ReadyFrames, Session, bail_lost, connect_websocket,
     record_connections,
@@ -126,8 +126,7 @@ impl CommonObuEnv {
             env_var_any(spot_ws_envs).unwrap_or_else(|| default_spot_ws_url.to_string());
         let perp_ws_url =
             env_var_any(perp_ws_envs).unwrap_or_else(|| default_perp_ws_url.to_string());
-        let rest_url =
-            env_var_any(&[rest_url_env]).unwrap_or_else(|| default_rest_url.to_string());
+        let rest_url = env_var_any(&[rest_url_env]).unwrap_or_else(|| default_rest_url.to_string());
         let run_seconds = run_seconds_env()?;
         let segment_duration = parse_segment_duration_env()?;
         let initial_lookback = initial_lookback_env()?;
@@ -636,7 +635,11 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             market.emit_merged_update(cleared, false, now_ns, None, now_ns, None, None)?;
         }
         self.flush_live()?;
-        Ok(self.markets.values().map(|market| market.writer.rotation_queue()).collect())
+        Ok(self
+            .markets
+            .values()
+            .map(|market| market.writer.rotation_queue())
+            .collect())
     }
 
     fn subscribe_messages(&mut self, pairs: &[String]) -> Vec<serde_json::Value> {
@@ -710,7 +713,11 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             .with_context(|| format!("failed to send {} {} request", V::LABEL, self.category))
     }
 
-    pub(crate) async fn refresh_config<S>(&mut self, ws: &mut S, new_config: ObuConfig) -> Result<()>
+    pub(crate) async fn refresh_config<S>(
+        &mut self,
+        ws: &mut S,
+        new_config: ObuConfig,
+    ) -> Result<()>
     where
         S: Sink<Message, Error = WsError> + Unpin,
     {
@@ -1060,7 +1067,11 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
                 return self.lose_book(&pair, &reason, timestamp_ns, None, received_timestamp_ns);
             }
             WindowedStep::Stuck(reason) => {
-                bail_lost!("{} {} {pair} cannot seed: {reason}", V::LABEL, self.category)
+                bail_lost!(
+                    "{} {} {pair} cannot seed: {reason}",
+                    V::LABEL,
+                    self.category
+                )
             }
         };
         let obu = ObuUpdate {
@@ -1252,7 +1263,10 @@ struct BookSilence {
 
 impl BookSilence {
     fn new(since: Instant) -> Self {
-        Self { since, warned: false }
+        Self {
+            since,
+            warned: false,
+        }
     }
 
     fn check(&mut self, now: Instant, limit: Duration) -> bool {
@@ -1336,9 +1350,8 @@ impl MarketRuntime {
             record_cache_age: matches!(schema, Schema::Record(r) if r.lookup.contains_key("lastUpdatedMs")),
             record_first_update_id: V::RECORD_FIRST_UPDATE_ID,
             images_only: V::IMAGES_ONLY,
-            window: V::WINDOWED.then(|| {
-                WindowedBook::new(depth_specs.last().map_or(0, |spec| spec.depth))
-            }),
+            window: V::WINDOWED
+                .then(|| WindowedBook::new(depth_specs.last().map_or(0, |spec| spec.depth))),
             wrote_row: false,
             config,
             book: MergedBook::new(depth_specs),
@@ -1508,7 +1521,10 @@ impl MarketRuntime {
                 ),
             ];
             if let Some(global_sequence) = global_sequence {
-                fields.push(("globalSequence".into(), optional_long_value(global_sequence)));
+                fields.push((
+                    "globalSequence".into(),
+                    optional_long_value(global_sequence),
+                ));
             }
             if record_cache_age {
                 fields.push(("lastUpdatedMs".into(), optional_long_value(cache_age_ms)));

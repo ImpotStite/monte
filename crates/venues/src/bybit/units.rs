@@ -29,7 +29,8 @@ impl OrderUnits {
         let price_step = DecimalStep::parse(&definition.tick_size, "Bybit", "tickSize")?;
         let qty_step = DecimalStep::parse(&definition.qty_step, "Bybit", "qtyStep")?;
         let min_qty = parse_optional_nonneg(definition.min_order_qty.as_deref(), "minOrderQty")?;
-        let min_notional = parse_optional_nonneg(definition.min_notional.as_deref(), "minNotional")?;
+        let min_notional =
+            parse_optional_nonneg(definition.min_notional.as_deref(), "minNotional")?;
         Ok(Self {
             category: definition.category,
             symbol: definition.symbol.clone(),

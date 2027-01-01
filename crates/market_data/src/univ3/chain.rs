@@ -8,13 +8,13 @@ use super::Univ3Market;
 use crate::clmm::abi::initialized_ticks;
 use crate::clmm::pool::PoolState;
 use crate::evm_rpc::EvmRpcClient;
+use anyhow::{Context, Result, ensure};
 use monte_venues::evm::abi::Word;
 use monte_venues::evm::hex::{decode_hex_data, hex_data};
 use monte_venues::univ3::{
     PoolStorageLayout, Slot0, UNIV3_STORAGE, slot, tick_bitmap_slot_at, tick_slot_at,
 };
 use monte_venues::univ4::{MAX_TICK, MIN_TICK};
-use anyhow::{Context, Result, ensure};
 use num_bigint::BigUint;
 use serde_json::{Value as JsonValue, json};
 
@@ -61,7 +61,13 @@ pub(crate) async fn read_pool_storage(
     block: &JsonValue,
     half_width: Option<i32>,
 ) -> Result<PoolState> {
-    let head = storage(rpc, pool, &[slot(layout.slot0), slot(layout.liquidity)], block).await?;
+    let head = storage(
+        rpc,
+        pool,
+        &[slot(layout.slot0), slot(layout.liquidity)],
+        block,
+    )
+    .await?;
     let slot0 = Slot0::decode(&head[0]);
     ensure!(
         slot0.is_initialized(),

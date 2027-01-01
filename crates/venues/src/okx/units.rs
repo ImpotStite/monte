@@ -270,10 +270,7 @@ mod tests {
         .pop()
         .unwrap();
         let kind = MarketKind::of(inst_id);
-        let inst = listed[&kind]
-            .iter()
-            .find(|i| i.inst_id == inst_id)
-            .unwrap();
+        let inst = listed[&kind].iter().find(|i| i.inst_id == inst_id).unwrap();
         OrderUnits::from_instrument(&def, inst).unwrap()
     }
 

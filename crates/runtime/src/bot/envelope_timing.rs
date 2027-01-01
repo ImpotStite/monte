@@ -358,6 +358,9 @@ mod tests {
         let fields = deliveries.take_delivery_fields("delivery");
         assert!(fields.starts_with("delivery_timed=2 "), "{fields}");
         assert!(fields.ends_with(" delivery_max_us=130"), "{fields}");
-        assert_eq!(deliveries.take_delivery_fields("delivery"), "delivery_timed=0");
+        assert_eq!(
+            deliveries.take_delivery_fields("delivery"),
+            "delivery_timed=0"
+        );
     }
 }

@@ -620,7 +620,10 @@ fn cancels_by_client_id_and_waits_for_terminal_status() {
             venue_order_id: None,
         })
         .unwrap();
-    assert_eq!(wait_for_send_timings(&mut venue, 2, WriteTime::Unmeasured).len(), 2);
+    assert_eq!(
+        wait_for_send_timings(&mut venue, 2, WriteTime::Unmeasured).len(),
+        2
+    );
     for _ in 0..150 {
         if venue.poll_with_timing().iter().any(|e| {
             matches!(e.event, OrderEvent::CancelAccepted { .. })

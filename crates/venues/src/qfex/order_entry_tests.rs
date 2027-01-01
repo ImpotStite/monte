@@ -8,12 +8,14 @@ use crate::qfex::orders::{
     QfexErrResponse, QfexFillResponse, QfexMarketRules, QfexOrderResponse, QfexOrderTracker,
     classify_order_status_reject,
 };
-use crate::qfex::wire::classify_err_response;
 use crate::qfex::signing::{QfexCredentials, sign_hmac_hex};
+use crate::qfex::wire::classify_err_response;
 use crate::qfex::{DEFINITION_SCHEMA_VERSION, MarketDefinition};
 use crate::recovery::{Reply, Step};
 use futures_util::{SinkExt, StreamExt};
-use monte_core::{ActorId, InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, VenueOrderId};
+use monte_core::{
+    ActorId, InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, VenueOrderId,
+};
 use monte_execution::{
     CancelOrderRequest, ExecutionVenue, FillLiquidity, OrderEvent, RejectReason,
     ReplaceOrderRequest, SubmitOrderRequest,
@@ -817,21 +819,28 @@ fn check_cancel_confirmation(cancel_after_trade_response: bool) {
     });
     let (mut venue, _) =
         connect_qfex_live_venue_with_limits(server.config(), RecoveryLimits::default()).unwrap();
-    venue.submit(submit_req("pending", Side::Buy, 200.0, 1.25, true)).unwrap();
+    venue
+        .submit(submit_req("pending", Side::Buy, 200.0, 1.25, true))
+        .unwrap();
     let events = wait_for_events(&mut venue, 1, Duration::from_secs(3));
     let OrderEvent::Accepted { venue_order_id, .. } = &events[0] else {
         panic!("expected acceptance, got {events:?}");
     };
-    venue.cancel(CancelOrderRequest {
-        timestamp: 2_000,
-        internal_order_id: InternalOrderId::from("pending"),
-        venue_order_id: Some(venue_order_id.clone()),
-        actor_id: ActorId::from("quoter"),
-        instrument: InstrumentId::from("QFEX.AAPLUSDP"),
-        side: Side::Buy,
-    }).unwrap();
+    venue
+        .cancel(CancelOrderRequest {
+            timestamp: 2_000,
+            internal_order_id: InternalOrderId::from("pending"),
+            venue_order_id: Some(venue_order_id.clone()),
+            actor_id: ActorId::from("quoter"),
+            instrument: InstrumentId::from("QFEX.AAPLUSDP"),
+            side: Side::Buy,
+        })
+        .unwrap();
     let events = wait_for_events(&mut venue, 1, Duration::from_secs(5));
-    assert!(matches!(events.as_slice(), [OrderEvent::CancelAccepted { .. }]), "{events:?}");
+    assert!(
+        matches!(events.as_slice(), [OrderEvent::CancelAccepted { .. }]),
+        "{events:?}"
+    );
     assert!(server.state.lock().unwrap().ws_connections >= 2);
     venue.check_health().unwrap();
 }
@@ -1318,7 +1327,10 @@ fn err_response_handles_string_incoming_message_and_soft_liq_modify_race() {
     let w1 = tracker
         .prepare_submit(&submit_req("o1", Side::Buy, 200.0, 1.0, true), 100)
         .unwrap();
-    let c1 = w1["params"]["client_order_id"].as_str().unwrap().to_string();
+    let c1 = w1["params"]["client_order_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let cancel_wire = tracker
         .prepare_cancel(
             &CancelOrderRequest {
@@ -1332,7 +1344,10 @@ fn err_response_handles_string_incoming_message_and_soft_liq_modify_race() {
             110,
         )
         .unwrap();
-    assert_eq!(cancel_wire["params"]["cancel_order_id_type"], "client_order_id");
+    assert_eq!(
+        cancel_wire["params"]["cancel_order_id_type"],
+        "client_order_id"
+    );
     assert_eq!(cancel_wire["params"]["order_id"], c1);
 
     // String-encoded incoming_message in err frame correlates back to o2 submit reject.
@@ -1490,7 +1505,17 @@ fn tracker_with_unanswered_modify() -> (QfexOrderTracker, String) {
 }
 
 fn buy_resp(oid: &str, cloid: &str, status: &str) -> QfexOrderResponse {
-    order_resp(oid, cloid, status, "BUY", 200.0, 1.0, false, None, 1_797_057_500.0)
+    order_resp(
+        oid,
+        cloid,
+        status,
+        "BUY",
+        200.0,
+        1.0,
+        false,
+        None,
+        1_797_057_500.0,
+    )
 }
 
 fn only_event(events: Vec<crate::worker::VenueEvent>) -> OrderEvent {
@@ -1555,7 +1580,9 @@ fn a_cancel_that_overtakes_its_modify_ends_both_orders() {
 #[test]
 fn a_refused_cancel_of_a_pending_new_order_names_that_order() {
     let refused = |event: OrderEvent| match event {
-        OrderEvent::CancelRejected { internal_order_id, .. } => internal_order_id.to_string(),
+        OrderEvent::CancelRejected {
+            internal_order_id, ..
+        } => internal_order_id.to_string(),
         other => panic!("expected CancelRejected, got {other:?}"),
     };
 
@@ -1698,9 +1725,8 @@ fn rest_user_positions_sums_matching_symbols_and_computes_equity() {
     .unwrap();
     assert!((resp.position_for("AAPL-USD") - 1.0).abs() < 1e-12);
     assert!((resp.position_for("TSLA-USD") - 0.0).abs() < 1e-12);
-    let equity = resp.balance.available_balance
-        + resp.balance.order_margin
-        + resp.balance.position_margin;
+    let equity =
+        resp.balance.available_balance + resp.balance.order_margin + resp.balance.position_margin;
     assert!((equity - 1400.0).abs() < 1e-12);
 }
 
@@ -1820,14 +1846,19 @@ fn reconnect_modify_landed_and_partial_fill_without_cloid() {
     recovery.episode.reply(Reply::Position(500)).unwrap();
     assert!(recovery.drain(&mut tracker, 220).unwrap().is_empty());
 
-    tracker.prepare_cancel(&CancelOrderRequest {
-        timestamp: 230,
-        internal_order_id: InternalOrderId::from("o1_mod"),
-        venue_order_id: Some(VenueOrderId::from("vid-2")),
-        actor_id: ActorId::from("quoter"),
-        instrument: InstrumentId::from("QFEX.AAPLUSDP"),
-        side: Side::Buy,
-    }, 230).unwrap();
+    tracker
+        .prepare_cancel(
+            &CancelOrderRequest {
+                timestamp: 230,
+                internal_order_id: InternalOrderId::from("o1_mod"),
+                venue_order_id: Some(VenueOrderId::from("vid-2")),
+                actor_id: ActorId::from("quoter"),
+                instrument: InstrumentId::from("QFEX.AAPLUSDP"),
+                side: Side::Buy,
+            },
+            230,
+        )
+        .unwrap();
     let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
     recovery.episode.reply(Reply::Connected).unwrap();
     assert!(
@@ -1839,8 +1870,10 @@ fn reconnect_modify_landed_and_partial_fill_without_cloid() {
     recovery.episode.reply(Reply::Position(500)).unwrap();
     let events = recovery.drain(&mut tracker, 240).unwrap();
     assert_eq!(events.len(), 1);
-    assert!(matches!(&events[0].event, OrderEvent::CancelRejected { internal_order_id, .. }
-        if internal_order_id.as_str() == "o1_mod"));
+    assert!(
+        matches!(&events[0].event, OrderEvent::CancelRejected { internal_order_id, .. }
+        if internal_order_id.as_str() == "o1_mod")
+    );
     assert_eq!(recovery.episode.step, None);
 }
 

@@ -131,10 +131,8 @@ impl PendlePoolBook {
                 yt_amount,
                 ..
             } => {
-                let yt_amount = is_yt_trade
-                    .then(|| yt_amount.unwrap_or(net_pt_out.unsigned_abs()));
-                if let Some(trade) =
-                    self.trade(net_pt_out, net_sy_out, yt_amount, ctx.timestamp_ns)
+                let yt_amount = is_yt_trade.then(|| yt_amount.unwrap_or(net_pt_out.unsigned_abs()));
+                if let Some(trade) = self.trade(net_pt_out, net_sy_out, yt_amount, ctx.timestamp_ns)
                 {
                     updates.push(MarketDataUpdate::trade_update(
                         self.market.instrument.as_str(),
@@ -835,7 +833,11 @@ mod tests {
 
         // Only a change is published, after the book.
         let quiet = book.reconcile(state.clone(), TS_NS, 1);
-        assert!(quiet.iter().all(|update| update.as_scalar_update().is_none()));
+        assert!(
+            quiet
+                .iter()
+                .all(|update| update.as_scalar_update().is_none())
+        );
         state.py_index = 1_053_500;
         let last = book.reconcile(state, TS_NS, 2).pop().unwrap();
         assert!((index(last) - 1.0535).abs() < 1e-12);
@@ -1174,13 +1176,23 @@ mod tests {
             pt_zf.bids().values().next_back(),
             pt_zf.asks().values().next(),
         ) {
-            assert!(b.price < a.price, "PT locked/crossed: {} >= {}", b.price, a.price);
+            assert!(
+                b.price < a.price,
+                "PT locked/crossed: {} >= {}",
+                b.price,
+                a.price
+            );
         }
         if let (Some(b), Some(a)) = (
             yt_zf.bids().values().next_back(),
             yt_zf.asks().values().next(),
         ) {
-            assert!(b.price < a.price, "YT locked/crossed: {} >= {}", b.price, a.price);
+            assert!(
+                b.price < a.price,
+                "YT locked/crossed: {} >= {}",
+                b.price,
+                a.price
+            );
         }
     }
 
@@ -1244,9 +1256,15 @@ mod tests {
 
             // PT sell & YT flash-swap buy both price cleanly at 9000 * 1.0534 / 10000 = 0.94806.
             let pt_trade = pt.trade(swap_pt, swap_sy, None, TS_NS).unwrap();
-            let yt_trade = yt.trade(swap_pt, swap_sy, Some(swap_pt.unsigned_abs()), TS_NS).unwrap();
+            let yt_trade = yt
+                .trade(swap_pt, swap_sy, Some(swap_pt.unsigned_abs()), TS_NS)
+                .unwrap();
             assert!((pt_trade.size - 10_000.0).abs() < 1e-9);
-            assert!((pt_trade.price - 0.94806).abs() < 1e-9, "pt_px={}", pt_trade.price);
+            assert!(
+                (pt_trade.price - 0.94806).abs() < 1e-9,
+                "pt_px={}",
+                pt_trade.price
+            );
             assert!((yt_trade.price - (1.0 - 0.94806)).abs() < 1e-9);
 
             // Clearing at expiry works for both decimal scales.

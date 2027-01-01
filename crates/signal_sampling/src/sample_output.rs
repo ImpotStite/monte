@@ -53,8 +53,9 @@ impl SampleOutput {
     pub(crate) fn create_directory(path: &Path, format: OutputFormat) -> Result<()> {
         match format {
             OutputFormat::Csv => create_output_parent(path),
-            OutputFormat::Npy => fs::create_dir_all(path)
-                .with_context(|| format!("failed to create npy output directory {}", path.display())),
+            OutputFormat::Npy => fs::create_dir_all(path).with_context(|| {
+                format!("failed to create npy output directory {}", path.display())
+            }),
         }
     }
 
@@ -190,7 +191,9 @@ impl NpyOutput {
             files
                 .offsets
                 .finish("<u8", &format!("({},)", files.strings + 1))?;
-            files.bytes.finish("|u1", &format!("({},)", files.byte_count))?;
+            files
+                .bytes
+                .finish("|u1", &format!("({},)", files.byte_count))?;
         }
         Ok(())
     }
@@ -240,7 +243,8 @@ impl SampleSink for NpyOutput {
         let count = |value_type| types.iter().filter(|other| **other == value_type).count();
         let (integers, text) = (count(ValueType::Integer), count(ValueType::Text));
         self.widths = [types.len() - text, integers, text];
-        let [integer, indices, offsets, bytes] = self.optional.take().expect("one header per output");
+        let [integer, indices, offsets, bytes] =
+            self.optional.take().expect("one header per output");
         if integers > 0 {
             self.integers = Some(NpyFile::new(integer)?);
         }

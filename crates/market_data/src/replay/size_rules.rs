@@ -767,8 +767,8 @@ fn kalshi_rules(definition: &Value) -> Result<RecordedSizeRules> {
         .unwrap_or(false);
     let wire_step = if fractional { 0.01 } else { 1.0 };
     let step = wire_step * contract_size;
-    let size_units = (step.is_finite() && step > 0.0)
-        .then(|| units_per_step(step).unwrap_or(1.0 / step));
+    let size_units =
+        (step.is_finite() && step > 0.0).then(|| units_per_step(step).unwrap_or(1.0 / step));
     let min_quantity = decimal_field(definition, "min_order_size")?
         .map(|min| {
             let scaled = min * contract_size;
@@ -854,7 +854,12 @@ fn bybit_rules(definition: &Value) -> Result<RecordedSizeRules> {
 /// (all decimal text). A sidecar written before Coinbase definitions carries
 /// none of them.
 fn coinbase_rules(definition: &Value) -> Result<RecordedSizeRules> {
-    step_and_min_rules(definition, "base_increment", "base_min_size", "quote_min_size")
+    step_and_min_rules(
+        definition,
+        "base_increment",
+        "base_min_size",
+        "quote_min_size",
+    )
 }
 
 fn step_and_min_rules(
@@ -863,13 +868,13 @@ fn step_and_min_rules(
     min_qty_field: &str,
     min_notional_field: &str,
 ) -> Result<RecordedSizeRules> {
-    let size_units = match decimal_field(definition, step_field)? {
-        Some(step) => Some(
-            size_units_for_step(step)
-                .with_context(|| format!("{step_field} {step} is neither 1/N nor a whole number"))?,
-        ),
-        None => None,
-    };
+    let size_units =
+        match decimal_field(definition, step_field)? {
+            Some(step) => Some(size_units_for_step(step).with_context(|| {
+                format!("{step_field} {step} is neither 1/N nor a whole number")
+            })?),
+            None => None,
+        };
     Ok(RecordedSizeRules {
         size_units,
         min_notional: decimal_field(definition, min_notional_field)?,
@@ -947,10 +952,19 @@ mod tests {
         definition["maker_protection_millis"] = json!(20);
         write_segment(&dir.join("100_200.avro"), &definition);
         let lookup = |start, end| recorded_kraken_futures_definition(&root, name, start, end);
-        assert_eq!(lookup(2, 99).unwrap().unwrap().0.maker_protection_millis, None);
-        assert_eq!(lookup(2, 100).unwrap().unwrap().0.maker_protection_millis, None);
+        assert_eq!(
+            lookup(2, 99).unwrap().unwrap().0.maker_protection_millis,
+            None
+        );
+        assert_eq!(
+            lookup(2, 100).unwrap().unwrap().0.maker_protection_millis,
+            None
+        );
         assert!(lookup(2, 101).is_err());
-        assert_eq!(lookup(100, 180).unwrap().unwrap().0.maker_protection_millis, Some(20));
+        assert_eq!(
+            lookup(100, 180).unwrap().unwrap().0.maker_protection_millis,
+            Some(20)
+        );
         assert!(lookup(2, 180).is_err());
         fs::remove_dir_all(root).unwrap();
     }
@@ -1016,11 +1030,15 @@ mod tests {
         );
         // The checked-in KURU2 and QFEX.AAPLUSDP headers name their base asset.
         assert_eq!(
-            recorded_base_asset(&root, "KURU2.MONUSDC").unwrap().as_deref(),
+            recorded_base_asset(&root, "KURU2.MONUSDC")
+                .unwrap()
+                .as_deref(),
             Some("MON")
         );
         assert_eq!(
-            recorded_base_asset(&root, "QFEX.AAPLUSDP").unwrap().as_deref(),
+            recorded_base_asset(&root, "QFEX.AAPLUSDP")
+                .unwrap()
+                .as_deref(),
             Some("AAPL")
         );
         assert_eq!(recorded_base_asset(&root, "KURU2.NONEUSDC").unwrap(), None);

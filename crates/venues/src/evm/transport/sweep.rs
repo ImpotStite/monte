@@ -467,7 +467,9 @@ mod tests {
     use crate::evm::fees::FeeCaps;
     use crate::evm::signer::EvmLocalSigner;
     use crate::evm::sync_send::SyncSender;
-    use crate::evm::transport::{LogTopics, MONAD_CHAIN_ID, Pending, RpcTransportConfig, address_topic};
+    use crate::evm::transport::{
+        LogTopics, MONAD_CHAIN_ID, Pending, RpcTransportConfig, address_topic,
+    };
     use crate::mock_rpc::mock_rpc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -695,7 +697,8 @@ mod tests {
 
         assert_eq!(swept.load(Ordering::SeqCst), 1);
         assert!(
-            err.message().contains("unconfirmed transaction(s) still pending"),
+            err.message()
+                .contains("unconfirmed transaction(s) still pending"),
             "unexpected error: {}",
             err.message()
         );
@@ -730,7 +733,10 @@ mod tests {
         let err = client.sweep_after_fatal(|_| Ok(0)).unwrap_err();
         assert!(err.message().contains("2 unconfirmed transaction(s)"));
         assert!(err.message().contains("nonce 5 (0xfirst)"));
-        assert!(err.message().contains("nonce 6 (0xsecond): blocked by earlier"));
+        assert!(
+            err.message()
+                .contains("nonce 6 (0xsecond): blocked by earlier")
+        );
         assert_eq!(server.join().unwrap().len(), 4);
     }
 
@@ -833,9 +839,7 @@ mod tests {
     /// is inflated.
     #[test]
     fn sweep_clamps_replacement_fee_under_default_caps() {
-        use crate::evm::fees::{
-            DEFAULT_MAX_FEE_PER_GAS_WEI, DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI,
-        };
+        use crate::evm::fees::{DEFAULT_MAX_FEE_PER_GAS_WEI, DEFAULT_MAX_PRIORITY_FEE_PER_GAS_WEI};
         let receipt = json!({
             "transactionHash": "0xrepl",
             "blockNumber": "0xc",
@@ -846,7 +850,10 @@ mod tests {
             "effectiveGasPrice": "0x174876e800"
         });
         let (url, server) = mock_rpc(vec![
-            ("eth_gasPrice", json!({"result": "0xffffffffffffffffffffffff"})),
+            (
+                "eth_gasPrice",
+                json!({"result": "0xffffffffffffffffffffffff"}),
+            ),
             ("eth_getTransactionReceipt", json!({"result": null})),
             ("eth_getTransactionCount", json!({"result": "0x5"})),
             ("eth_sendRawTransactionSync", json!({"result": receipt})),

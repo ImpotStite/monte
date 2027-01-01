@@ -37,7 +37,10 @@ pub(crate) fn account_label(venue: &ArcusVenueConfig) -> Result<String, String> 
 
 /// Names the API key in locks, without revealing it.
 pub(crate) fn key_label(key: &ArcusKey) -> String {
-    format!("arcus-key-{}", strategy_key::api_key_fingerprint(key.api_key()))
+    format!(
+        "arcus-key-{}",
+        strategy_key::api_key_fingerprint(key.api_key())
+    )
 }
 
 pub(crate) fn build(
@@ -67,7 +70,11 @@ pub(crate) fn build(
     .map_err(|failure| error(failure.to_string()))?;
     let rules = crate::order_rules::arcus_order_rules(&startup.definition).map_err(error)?;
     Ok((
-        guard(live, venue.max_order_quantity, venue.max_order_quote_notional),
+        guard(
+            live,
+            venue.max_order_quantity,
+            venue.max_order_quote_notional,
+        ),
         offchain_shutdown_grace(venue.shutdown_grace_secs),
         rules,
     ))

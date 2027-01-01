@@ -15,9 +15,7 @@ pub(crate) const DEFAULT_FAST_OBU_DEPTH: &str = "1";
 pub(crate) fn parse_category(value: &str) -> Result<Category> {
     match value.trim().to_ascii_lowercase().as_str() {
         "spot" => Ok(Category::Spot),
-        "perp" | "perps" | "perpetual" | "perpetuals" | "futures" | "linear" => {
-            Ok(Category::Perp)
-        }
+        "perp" | "perps" | "perpetual" | "perpetuals" | "futures" | "linear" => Ok(Category::Perp),
         other => bail!("unsupported KuCoin category {other}"),
     }
 }
@@ -86,8 +84,8 @@ pub(crate) async fn load_config() -> Result<ObuConfig> {
     let markets = definitions
         .into_iter()
         .map(|def| {
-            let definition_json = serde_json::to_string(&def)
-                .context("failed to serialize KuCoin definition")?;
+            let definition_json =
+                serde_json::to_string(&def).context("failed to serialize KuCoin definition")?;
             let instrument_symbol = def.instrument_symbol().to_string();
             Ok(MarketConfig {
                 category: def.category.as_str(),
@@ -115,9 +113,7 @@ pub(crate) fn check_contract_values(definitions: &[MarketDefinition]) -> Result<
         .iter()
         .filter(|def| def.category == Category::Perp)
         .map(|def| {
-            let multiplier = def
-                .quantity_multiplier()
-                .map_err(|err| anyhow!("{err}"))?;
+            let multiplier = def.quantity_multiplier().map_err(|err| anyhow!("{err}"))?;
             Ok((def.instrument.as_str(), multiplier))
         })
         .collect::<Result<_>>()?;

@@ -173,7 +173,10 @@ struct WsTradeEntry<'a> {
 
 fn parse_ms_raw(raw: &RawValue, field: &str) -> Result<i64> {
     let text = raw.get().trim();
-    let ms_str = text.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(text);
+    let ms_str = text
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(text);
     let ms: i64 = ms_str
         .parse()
         .with_context(|| format!("invalid Bitget {field} timestamp {text}"))?;

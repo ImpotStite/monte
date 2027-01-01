@@ -1,9 +1,10 @@
 use super::gas::{Gas, GasSpec, resolve_gas};
 use super::holder_rewards::HolderRewardSpecs;
-use super::order_quota::{OrderQuotaSpecs, check_order_quota};
 use super::maker_rewards::{MakerRewards, MakerRewardsSpec};
+use super::order_quota::{OrderQuotaSpecs, check_order_quota};
 use super::pnl_periods::PnlPeriods;
 use super::settlement::{DEFAULT_YIELD_FEE_RATE, Schedule, add_funding, add_yield};
+use anyhow::{Context, Result, anyhow, bail};
 use monte_config::{StrategyConfig, ValidationRegistry};
 use monte_core::fees::{MAX_FEE_BPS, valid_fee_bps};
 use monte_core::{InstrumentId, Timestamp};
@@ -26,7 +27,6 @@ use monte_venues::fees::{
     hyperliquid_builder_fees,
 };
 use monte_venues::{aftermath_perps, hellotrade, hyperliquid};
-use anyhow::{Context, Result, anyhow, bail};
 use serde::de;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -676,7 +676,8 @@ impl SimulationSpec {
         }
         if let Some(simulator) = simulators.iter().find(|simulator| {
             simulator.order_entry_mode == OrderEntryMode::SplitMakerTaker
-                && (SourceExchange::from_instrument(&simulator.instrument) != SourceExchange::Lighter
+                && (SourceExchange::from_instrument(&simulator.instrument)
+                    != SourceExchange::Lighter
                     || !matches!(
                         simulator.account_type,
                         None | Some(AccountTypeSpec::Premium)
@@ -711,11 +712,7 @@ impl SimulationSpec {
     }
 }
 
-fn check_tick_multiple(
-    instrument: &InstrumentId,
-    configured: f64,
-    tick_size: f64,
-) -> Result<()> {
+fn check_tick_multiple(instrument: &InstrumentId, configured: f64, tick_size: f64) -> Result<()> {
     let ticks = configured / tick_size;
     if !ticks.is_finite() || ticks.round() < 1.0 || (ticks - ticks.round()).abs() > ticks * 1e-9 {
         bail!("{instrument} tick_size {configured} must be a positive multiple of {tick_size}");
@@ -1055,10 +1052,12 @@ impl LatencyModelSpec {
                         }
                         fallback => fallback.unwrap_or(0),
                     };
-                    let samples = samples.into_iter().map(|(departed, latency_ns)| LatencySample {
-                        departed,
-                        latency_ns,
-                    });
+                    let samples = samples
+                        .into_iter()
+                        .map(|(departed, latency_ns)| LatencySample {
+                            departed,
+                            latency_ns,
+                        });
                     trace = std::mem::take(&mut trace)
                         .with_leg(leg, samples)
                         .map_err(|error| error.to_string())?;
@@ -1377,7 +1376,11 @@ mod tests {
         }
     }
 
-    fn request_latency(alo_submit_ms: u64, non_alo_submit_ms: u64, cancel_ms: u64) -> RequestLatency {
+    fn request_latency(
+        alo_submit_ms: u64,
+        non_alo_submit_ms: u64,
+        cancel_ms: u64,
+    ) -> RequestLatency {
         RequestLatency {
             alo_submit_ms,
             non_alo_submit_ms,
@@ -1428,10 +1431,18 @@ mod tests {
     #[test]
     fn a_latency_model_needs_every_latency_even_when_zero() {
         for (kind, fields) in [
-            ("constant_receive", &["alo_submit_ms", "non_alo_submit_ms", "cancel_ms"][..]),
+            (
+                "constant_receive",
+                &["alo_submit_ms", "non_alo_submit_ms", "cancel_ms"][..],
+            ),
             (
                 "constant_venue",
-                &["alo_submit_ms", "non_alo_submit_ms", "cancel_ms", "response_ms"],
+                &[
+                    "alo_submit_ms",
+                    "non_alo_submit_ms",
+                    "cancel_ms",
+                    "response_ms",
+                ],
             ),
         ] {
             let mut model = serde_json::json!({"type": kind});
@@ -1484,8 +1495,8 @@ mod tests {
             "fill_delta_vs_md_ms",
             "clock",
         ] {
-            let error = simulation_spec_with("BYBIT.BTCUSDTP", &format!(r#""{field}": 5"#))
-                .unwrap_err();
+            let error =
+                simulation_spec_with("BYBIT.BTCUSDTP", &format!(r#""{field}": 5"#)).unwrap_err();
             let error = format!("{error:#}");
             assert!(
                 error.contains(field) && error.contains("`latency_model`"),
@@ -2139,10 +2150,22 @@ mod tests {
                 }),
                 "no response samples, so it needs fallback_response_ms",
             ),
-            (fallbacks(serde_json::json!({})), "has no samples; use constant_venue"),
-            (fallbacks(serde_json::json!({"cancel": [[2, 5], [1, 5]]})), "sorted by time"),
-            (fallbacks(serde_json::json!({"cancel": [[1, -5]]})), "failed to parse"),
-            (fallbacks(serde_json::json!({"modify": [[1, 5]]})), "failed to parse"),
+            (
+                fallbacks(serde_json::json!({})),
+                "has no samples; use constant_venue",
+            ),
+            (
+                fallbacks(serde_json::json!({"cancel": [[2, 5], [1, 5]]})),
+                "sorted by time",
+            ),
+            (
+                fallbacks(serde_json::json!({"cancel": [[1, -5]]})),
+                "failed to parse",
+            ),
+            (
+                fallbacks(serde_json::json!({"modify": [[1, 5]]})),
+                "failed to parse",
+            ),
             (
                 fallbacks(serde_json::json!({"alo_submit": [[1, 5]], "cancel": [[3, 5]]})),
                 "latency_model.cancel on BYBIT.BTCUSDTP has no sample from start_ns 1 to end_ns 2",
@@ -2292,7 +2315,10 @@ mod tests {
         let default = default_fee_bps("HELLOTRADE.BTCUSDCP").unwrap();
         let simulated = simulators(&["HELLOTRADE.BTCUSDCP", "KURU2.MONUSDC"]);
         let fees = resolve_fees(&simulated, &BTreeMap::new()).unwrap();
-        assert_eq!(fees[&InstrumentId::from("HELLOTRADE.BTCUSDCP")].flat, default);
+        assert_eq!(
+            fees[&InstrumentId::from("HELLOTRADE.BTCUSDCP")].flat,
+            default
+        );
         assert_eq!(
             fees[&InstrumentId::from("KURU2.MONUSDC")].flat,
             default_fee_bps("KURU2.MONUSDC").unwrap()
@@ -2351,9 +2377,21 @@ mod tests {
                 serde_json::json!({"taker_per_year": 20, "taker": 5}),
                 "either taker or taker_per_year",
             ),
-            (yt, serde_json::json!({"taker_per_year": -1}), "from 0 to 500"),
-            (yt, serde_json::json!({"taker_per_year": 501}), "from 0 to 500"),
-            (yt, serde_json::json!({"maker": 0}), "taker or taker_per_year"),
+            (
+                yt,
+                serde_json::json!({"taker_per_year": -1}),
+                "from 0 to 500",
+            ),
+            (
+                yt,
+                serde_json::json!({"taker_per_year": 501}),
+                "from 0 to 500",
+            ),
+            (
+                yt,
+                serde_json::json!({"maker": 0}),
+                "taker or taker_per_year",
+            ),
             (
                 "KURU2.MONUSDC",
                 serde_json::json!({"taker_per_year": 20}),
@@ -2431,8 +2469,7 @@ mod tests {
             if let Some(account_type) = account_type {
                 spec_json["account_type"] = serde_json::json!(account_type);
             }
-            let simulated: Vec<SimulatorSpec> =
-                vec![serde_json::from_value(spec_json).unwrap()];
+            let simulated: Vec<SimulatorSpec> = vec![serde_json::from_value(spec_json).unwrap()];
             let fees = resolve_fees(&simulated, &BTreeMap::new()).unwrap();
             assert_eq!(fees[&InstrumentId::from("LIGHTER.BTCUSDCP")].flat, expected);
         }
@@ -2480,9 +2517,12 @@ mod tests {
             "{error:#}"
         );
 
-        let spec = simulation_spec_with("LIGHTER.BTCUSDCP", r#""account_type": "standard""#)
-            .unwrap();
-        assert_eq!(spec.simulators[1].account_type, Some(AccountTypeSpec::Standard));
+        let spec =
+            simulation_spec_with("LIGHTER.BTCUSDCP", r#""account_type": "standard""#).unwrap();
+        assert_eq!(
+            spec.simulators[1].account_type,
+            Some(AccountTypeSpec::Standard)
+        );
         assert_eq!(
             spec.fees[&InstrumentId::from("LIGHTER.BTCUSDCP")].flat,
             LIGHTER_STANDARD_FEE_BPS
@@ -2706,7 +2746,10 @@ mod tests {
         let err = SimulationSpec::from_path(&write_spec("empty", serde_json::json!([])))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("case_a") && err.contains("cannot be empty"), "{err}");
+        assert!(
+            err.contains("case_a") && err.contains("cannot be empty"),
+            "{err}"
+        );
 
         // Missing instrument refused, naming the case.
         let err = SimulationSpec::from_path(&write_spec(
@@ -2809,8 +2852,14 @@ mod tests {
         ))
         .unwrap();
         let lighter = InstrumentId::from("LIGHTER.BTCUSDCP");
-        assert_eq!(spec.strategy_cases[0].fees[&lighter].flat, LIGHTER_STANDARD_FEE_BPS);
-        assert_eq!(spec.strategy_cases[1].fees[&lighter].flat, LIGHTER_PREMIUM_FEE_BPS);
+        assert_eq!(
+            spec.strategy_cases[0].fees[&lighter].flat,
+            LIGHTER_STANDARD_FEE_BPS
+        );
+        assert_eq!(
+            spec.strategy_cases[1].fees[&lighter].flat,
+            LIGHTER_PREMIUM_FEE_BPS
+        );
         assert_ne!(
             spec.strategy_cases[0].fees[&lighter],
             spec.strategy_cases[1].fees[&lighter]

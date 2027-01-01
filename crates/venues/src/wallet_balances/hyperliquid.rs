@@ -41,8 +41,7 @@ pub(super) fn hyperliquid_outcome_balances(
     response: &Value,
     coin: &str,
 ) -> Result<Vec<WalletBalance>> {
-    let (outcome_id, side) =
-        crate::hyperliquid::parse_outcome_coin(coin).map_err(EvmError::new)?;
+    let (outcome_id, side) = crate::hyperliquid::parse_outcome_coin(coin).map_err(EvmError::new)?;
     let balance_coin =
         crate::hyperliquid::outcome_balance_coin(outcome_id, side).map_err(EvmError::new)?;
     let balances = response["balances"]

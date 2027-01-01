@@ -4,8 +4,8 @@ use super::venue::{ClmmProtocol, PoolVenue};
 use crate::onchain::resolve::{ResolveAt, chain_rpc, ensure_rpc_chain, listed_chain};
 use crate::onchain::run::{RunConfig, run};
 use crate::recorded_instruments::load_recorded;
-use monte_venues::evm::market_definition::ensure_distinct_names;
 use anyhow::{Context, Result, anyhow};
+use monte_venues::evm::market_definition::ensure_distinct_names;
 
 const RPC_TIMEOUT_SECS: u64 = 30;
 

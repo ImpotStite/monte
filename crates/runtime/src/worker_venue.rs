@@ -77,7 +77,11 @@ pub fn build_worker_live_venue(
         VenueConfig::EdgeX(venue) => crate::edgex::build(config, venue),
         VenueConfig::Extended(venue) => {
             let (live, order_rules) = crate::extended::build_extended_live_venue(config)?;
-            Ok((live, crate::extended::extended_shutdown_grace(venue), order_rules))
+            Ok((
+                live,
+                crate::extended::extended_shutdown_grace(venue),
+                order_rules,
+            ))
         }
         VenueConfig::Atlas(venue) => {
             let (live, order_rules) = atlas::build_atlas_live_venue(config)?;
@@ -134,7 +138,11 @@ pub fn build_worker_live_venue(
         }
         VenueConfig::Phoenix(venue) => {
             let (live, order_rules) = crate::phoenix::build_phoenix_live_venue(config, remaining)?;
-            Ok((live, crate::phoenix::phoenix_shutdown_grace(venue), order_rules))
+            Ok((
+                live,
+                crate::phoenix::phoenix_shutdown_grace(venue),
+                order_rules,
+            ))
         }
         VenueConfig::Qfex(venue) => {
             let (live, order_rules) = crate::qfex::build_qfex_live_venue(config)?;
@@ -142,11 +150,19 @@ pub fn build_worker_live_venue(
         }
         VenueConfig::Kalshi(venue) => {
             let (live, order_rules) = crate::kalshi::build_kalshi_live_venue(config)?;
-            Ok((live, crate::kalshi::kalshi_shutdown_grace(venue), order_rules))
+            Ok((
+                live,
+                crate::kalshi::kalshi_shutdown_grace(venue),
+                order_rules,
+            ))
         }
         VenueConfig::Travix(venue) => {
             let (live, order_rules) = crate::travix::build_travix_live_venue(config)?;
-            Ok((live, crate::travix::travix_shutdown_grace(venue), order_rules))
+            Ok((
+                live,
+                crate::travix::travix_shutdown_grace(venue),
+                order_rules,
+            ))
         }
         VenueConfig::Polymarket(venue) => {
             let (live, order_rules) = crate::polymarket::build_polymarket_live_venue(config)?;

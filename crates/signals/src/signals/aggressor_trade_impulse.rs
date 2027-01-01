@@ -28,8 +28,8 @@ use monte_feed::{
 };
 
 use crate::{
-    BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue, ValueType, required_id,
-    required_string_param,
+    BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue, ValueType,
+    required_id, required_string_param,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,7 +389,12 @@ fn extract_aggressor_trade(event: &MarketDataUpdate) -> Option<(u64, TradeUpdate
                 PublicTradeUpdate::Bulk(u) => {
                     // Group fills from the same taker and millisecond; BULK
                     // omits trade IDs on the public stream.
-                    fnv1a_key(8, trade.side, &fallback_ts.to_le_bytes(), u.taker.as_bytes())
+                    fnv1a_key(
+                        8,
+                        trade.side,
+                        &fallback_ts.to_le_bytes(),
+                        u.taker.as_bytes(),
+                    )
                 }
                 PublicTradeUpdate::Lighter(u) => {
                     let taker_order_id = match trade.side {
@@ -581,12 +586,15 @@ mod tests {
             cfg("min_px", inst, "min_price"),
             cfg("max_px", inst, "max_price"),
         ];
-        let mut graph = SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins())
-            .expect("graph");
+        let mut graph =
+            SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins()).expect("graph");
 
         // Count/quantity/notional start valid at 0.0; key/avg/min/max start invalid.
         assert!(graph.is_valid(&SignalId::from("qty")));
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(0.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(0.0))
+        );
         assert!(!graph.is_valid(&SignalId::from("key")));
         assert!(!graph.is_valid(&SignalId::from("min_px")));
 
@@ -604,14 +612,23 @@ mod tests {
         graph.on_market_data_update(&u1);
 
         assert!(graph.is_valid(&SignalId::from("key")));
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(2.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("cnt")), Some(SignalValue::Number(1.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(2.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("cnt")),
+            Some(SignalValue::Number(1.0))
+        );
         let key_a = graph.signal_value(&SignalId::from("key")).unwrap();
         assert!(matches!(key_a, SignalValue::Text(ref s) if s.len() == 16));
 
         // After-packet resets published value to 0.0 / invalid, but keeps internal running state.
         graph.on_after_packet();
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(0.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(0.0))
+        );
         assert!(!graph.is_valid(&SignalId::from("key")));
         assert!(!graph.is_valid(&SignalId::from("min_px")));
 
@@ -625,13 +642,34 @@ mod tests {
             }),
         );
         graph.on_market_data_update(&u2);
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(5.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("notional")), Some(SignalValue::Number(56.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("cnt")), Some(SignalValue::Number(2.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("avg")), Some(SignalValue::Number(56.0 / 5.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("min_px")), Some(SignalValue::Number(10.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("max_px")), Some(SignalValue::Number(12.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("key")), Some(key_a.clone()));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(5.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("notional")),
+            Some(SignalValue::Number(56.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("cnt")),
+            Some(SignalValue::Number(2.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("avg")),
+            Some(SignalValue::Number(56.0 / 5.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("min_px")),
+            Some(SignalValue::Number(10.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("max_px")),
+            Some(SignalValue::Number(12.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("key")),
+            Some(key_a.clone())
+        );
 
         // Different taker_order_id resets to the new aggressor.
         let u3 = MarketDataUpdate::public_trade_update(
@@ -643,8 +681,14 @@ mod tests {
             }),
         );
         graph.on_market_data_update(&u3);
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(4.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("cnt")), Some(SignalValue::Number(1.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(4.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("cnt")),
+            Some(SignalValue::Number(1.0))
+        );
         assert_ne!(graph.signal_value(&SignalId::from("key")), Some(key_a));
     }
 
@@ -656,8 +700,8 @@ mod tests {
             cfg("buy_not", inst, "buy_notional"),
             cfg("sell_not", inst, "sell_notional"),
         ];
-        let mut graph = SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins())
-            .expect("graph");
+        let mut graph =
+            SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins()).expect("graph");
 
         let mut u1 = MarketDataUpdate::public_trade_update(
             inst,
@@ -679,9 +723,18 @@ mod tests {
         u2.header.venue_timestamp_ns = Some(9_000);
         graph.on_market_data_update(&u2);
 
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(30.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("buy_not")), Some(SignalValue::Number(70.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("sell_not")), Some(SignalValue::Number(0.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(30.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("buy_not")),
+            Some(SignalValue::Number(70.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("sell_not")),
+            Some(SignalValue::Number(0.0))
+        );
 
         // Same venue_timestamp_ns but opposite side starts a new aggressor.
         let mut u3 = MarketDataUpdate::public_trade_update(
@@ -694,9 +747,18 @@ mod tests {
         u3.header.venue_timestamp_ns = Some(9_000);
         graph.on_market_data_update(&u3);
 
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(5.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("buy_not")), Some(SignalValue::Number(0.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("sell_not")), Some(SignalValue::Number(10.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(5.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("buy_not")),
+            Some(SignalValue::Number(0.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("sell_not")),
+            Some(SignalValue::Number(10.0))
+        );
     }
 
     /// A KuCoin taker order can fill ordinary orders, then RPI ones.
@@ -704,8 +766,8 @@ mod tests {
     fn combines_ordinary_and_rpi_fills_of_one_kucoin_order() {
         let inst = "KUCOIN.XRPUSDTP";
         let configs = vec![cfg("qty", inst, "quantity"), cfg("cnt", inst, "count")];
-        let mut graph = SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins())
-            .expect("graph");
+        let mut graph =
+            SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins()).expect("graph");
         let trade = |quantity| TradeUpdate::new(10_000, Side::Sell, 0.80147, quantity);
         for fill in [
             PublicTradeUpdate::TradeUpdate(trade(7.0)),
@@ -715,8 +777,14 @@ mod tests {
             update.header.venue_timestamp_ns = Some(9_000);
             graph.on_market_data_update(&update);
         }
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(13.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("cnt")), Some(SignalValue::Number(2.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(13.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("cnt")),
+            Some(SignalValue::Number(2.0))
+        );
     }
 
     #[test]
@@ -727,8 +795,8 @@ mod tests {
             cfg("hl_qty", hl_inst, "quantity"),
             cfg("lt_qty", lt_inst, "quantity"),
         ];
-        let mut graph = SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins())
-            .expect("graph");
+        let mut graph =
+            SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins()).expect("graph");
 
         // All-zero Hyperliquid tx_hash falls back to timestamp so distinct times do not merge.
         let mut h1 = MarketDataUpdate::public_trade_update(
@@ -754,7 +822,10 @@ mod tests {
         );
         h2.header.venue_timestamp_ns = Some(2_000);
         graph.on_market_data_update(&h2);
-        assert_eq!(graph.signal_value(&SignalId::from("hl_qty")), Some(SignalValue::Number(200.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("hl_qty")),
+            Some(SignalValue::Number(200.0))
+        );
 
         // Non-finite trade is ignored and does not poison state.
         let bad = MarketDataUpdate::public_trade_update(
@@ -767,7 +838,10 @@ mod tests {
             }),
         );
         assert!(graph.on_market_data_update(&bad).is_empty());
-        assert_eq!(graph.signal_value(&SignalId::from("hl_qty")), Some(SignalValue::Number(200.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("hl_qty")),
+            Some(SignalValue::Number(200.0))
+        );
 
         // Lighter 40-byte tx_hash fallback when order IDs are absent.
         let tx40 = [0xabu8; 40];
@@ -788,15 +862,18 @@ mod tests {
             );
             graph.on_market_data_update(&u);
         }
-        assert_eq!(graph.signal_value(&SignalId::from("lt_qty")), Some(SignalValue::Number(125.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("lt_qty")),
+            Some(SignalValue::Number(125.0))
+        );
     }
 
     #[test]
     fn separates_onchain_trade_orders_by_tx_hash_within_same_block() {
         let inst = "KURU2.MONUSDC";
         let configs = vec![cfg("qty", inst, "quantity")];
-        let mut graph = SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins())
-            .expect("graph");
+        let mut graph =
+            SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins()).expect("graph");
 
         let make_kuru2 = |tx_hash: &str, size: f64| {
             let mut book_update = BookUpdate::new(10_000, Side::Sell, 0.01, size, 0.0);
@@ -839,10 +916,16 @@ mod tests {
         // Two fills in tx1 combine; fill in tx2 (same block timestamp) resets.
         graph.on_market_data_update(&make_kuru2("0xtx1", 10.0));
         graph.on_market_data_update(&make_kuru2("0xtx1", 15.0));
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(25.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(25.0))
+        );
 
         graph.on_market_data_update(&make_kuru2("0xtx2", 7.0));
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(7.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(7.0))
+        );
     }
 
     #[test]
@@ -868,10 +951,11 @@ mod tests {
                 params: prev_params,
             },
         ];
-        let mut graph = SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins())
-            .expect("graph");
+        let mut graph =
+            SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins()).expect("graph");
 
-        let book = MarketDataUpdate::book_update(inst, BookUpdate::new(100, Side::Buy, 0.02, 0.0, 50.0));
+        let book =
+            MarketDataUpdate::book_update(inst, BookUpdate::new(100, Side::Buy, 0.02, 0.0, 50.0));
         let trade = MarketDataUpdate::public_trade_update(
             inst,
             PublicTradeUpdate::Binance(BinanceTradeUpdate {
@@ -886,15 +970,27 @@ mod tests {
         graph.on_market_data_update(&trade);
         graph.on_before_end_of_packet();
         graph.on_after_packet();
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(0.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("prev_qty")), Some(SignalValue::Number(12.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(0.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("prev_qty")),
+            Some(SignalValue::Number(12.0))
+        );
 
         // Packet 2: quiet book-only packet -> qty stays 0.0, prev_qty transitions to 0.0.
         assert!(graph.on_market_data_update(&book).is_empty());
         graph.on_before_end_of_packet();
         graph.on_after_packet();
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(0.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("prev_qty")), Some(SignalValue::Number(0.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(0.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("prev_qty")),
+            Some(SignalValue::Number(0.0))
+        );
     }
 
     #[test]
@@ -906,8 +1002,8 @@ mod tests {
             cfg("side", inst, "side"),
             cfg("key", inst, "aggressor_key"),
         ];
-        let mut graph = SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins())
-            .expect("graph");
+        let mut graph =
+            SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins()).expect("graph");
 
         let tx_hash = Some([0xabu8; 32]);
         let buyer_a = Some([0x11u8; 20]);
@@ -936,9 +1032,18 @@ mod tests {
         graph.on_market_data_update(&b1);
         let k1 = graph.signal_value(&SignalId::from("key"));
         graph.on_market_data_update(&b2);
-        assert_eq!(graph.signal_value(&SignalId::from("count")), Some(SignalValue::Number(2.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("signed")), Some(SignalValue::Number(30.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("side")), Some(SignalValue::Number(1.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("count")),
+            Some(SignalValue::Number(2.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("signed")),
+            Some(SignalValue::Number(30.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("side")),
+            Some(SignalValue::Number(1.0))
+        );
         assert_eq!(graph.signal_value(&SignalId::from("key")), k1);
 
         // Two sell prints with same tx_hash and same seller (different buyers) -> combine.
@@ -964,9 +1069,18 @@ mod tests {
         let ks1 = graph.signal_value(&SignalId::from("key"));
         assert_ne!(ks1, k1);
         graph.on_market_data_update(&s2);
-        assert_eq!(graph.signal_value(&SignalId::from("count")), Some(SignalValue::Number(2.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("signed")), Some(SignalValue::Number(-12.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("side")), Some(SignalValue::Number(-1.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("count")),
+            Some(SignalValue::Number(2.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("signed")),
+            Some(SignalValue::Number(-12.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("side")),
+            Some(SignalValue::Number(-1.0))
+        );
         assert_eq!(graph.signal_value(&SignalId::from("key")), ks1);
     }
 
@@ -978,8 +1092,8 @@ mod tests {
             cfg("qty", inst, "quantity"),
             cfg("key", inst, "aggressor_key"),
         ];
-        let mut graph = SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins())
-            .expect("graph");
+        let mut graph =
+            SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins()).expect("graph");
 
         // Buy aggressor uses bid_order_id; different ask_order_ids still combine.
         let b1 = MarketDataUpdate::public_trade_update(
@@ -1013,8 +1127,14 @@ mod tests {
         graph.on_market_data_update(&b1);
         let k_buy = graph.signal_value(&SignalId::from("key"));
         graph.on_market_data_update(&b2);
-        assert_eq!(graph.signal_value(&SignalId::from("count")), Some(SignalValue::Number(2.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(40.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("count")),
+            Some(SignalValue::Number(2.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(40.0))
+        );
         assert_eq!(graph.signal_value(&SignalId::from("key")), k_buy);
 
         // Sell aggressor uses ask_order_id; different bid_order_ids still combine.
@@ -1050,8 +1170,14 @@ mod tests {
         let k_sell = graph.signal_value(&SignalId::from("key"));
         assert_ne!(k_sell, k_buy);
         graph.on_market_data_update(&s2);
-        assert_eq!(graph.signal_value(&SignalId::from("count")), Some(SignalValue::Number(2.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(15.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("count")),
+            Some(SignalValue::Number(2.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(15.0))
+        );
         assert_eq!(graph.signal_value(&SignalId::from("key")), k_sell);
     }
 
@@ -1063,8 +1189,8 @@ mod tests {
             cfg("qty", inst, "quantity"),
             cfg("avg", inst, "average_price"),
         ];
-        let mut graph = SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins())
-            .expect("graph");
+        let mut graph =
+            SignalGraph::from_configs(&configs, &SignalRegistry::with_builtins()).expect("graph");
 
         // Block + tx_index fallback (no transaction_hash) combines PublicTrade and TradeOrder.
         let attrs = BlockchainAttrs::new(42, 7, 0);
@@ -1114,13 +1240,28 @@ mod tests {
 
         // First print has size 0.0 -> average_price falls back to trade.price (0.04).
         graph.on_market_data_update(&u1);
-        assert_eq!(graph.signal_value(&SignalId::from("avg")), Some(SignalValue::Number(0.04)));
-        assert_eq!(graph.signal_value(&SignalId::from("count")), Some(SignalValue::Number(1.0)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("avg")),
+            Some(SignalValue::Number(0.04))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("count")),
+            Some(SignalValue::Number(1.0))
+        );
 
         // Second print shares (block_number, tx_index, taker_account_id, side) -> combines.
         graph.on_market_data_update(&u2);
-        assert_eq!(graph.signal_value(&SignalId::from("count")), Some(SignalValue::Number(2.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("qty")), Some(SignalValue::Number(10.0)));
-        assert_eq!(graph.signal_value(&SignalId::from("avg")), Some(SignalValue::Number(0.05)));
+        assert_eq!(
+            graph.signal_value(&SignalId::from("count")),
+            Some(SignalValue::Number(2.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("qty")),
+            Some(SignalValue::Number(10.0))
+        );
+        assert_eq!(
+            graph.signal_value(&SignalId::from("avg")),
+            Some(SignalValue::Number(0.05))
+        );
     }
 }

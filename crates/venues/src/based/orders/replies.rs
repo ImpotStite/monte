@@ -229,7 +229,8 @@ impl BasedOrders {
                 let mut events =
                     self.transfer_modified_order(parent_id, child_id, oid, orig_qty, stamp);
                 if body["status"].as_str() == Some("FILLED")
-                    && let Some(cloid) = self.orders.get(child_id).map(|o| o.client_order_id.clone())
+                    && let Some(cloid) =
+                        self.orders.get(child_id).map(|o| o.client_order_id.clone())
                 {
                     let cum_filled = self.cum_filled_for(&cloid);
                     let venue_filled = body["executedQty"]

@@ -320,14 +320,30 @@ impl BasedOrders {
         let price = request.price;
         let price_str = match self.units.format_price(price) {
             Ok(p) => p,
-            Err(reason) => return Err(vec![local_reject(now_ns, &request.internal_order_id, reason)]),
+            Err(reason) => {
+                return Err(vec![local_reject(
+                    now_ns,
+                    &request.internal_order_id,
+                    reason,
+                )]);
+            }
         };
         let (steps, qty_str) = match self.units.format_quantity(request.quantity) {
             Ok(q) => q,
-            Err(reason) => return Err(vec![local_reject(now_ns, &request.internal_order_id, reason)]),
+            Err(reason) => {
+                return Err(vec![local_reject(
+                    now_ns,
+                    &request.internal_order_id,
+                    reason,
+                )]);
+            }
         };
         if let Err(reason) = self.units.check_notional(price, request.quantity) {
-            return Err(vec![local_reject(now_ns, &request.internal_order_id, reason)]);
+            return Err(vec![local_reject(
+                now_ns,
+                &request.internal_order_id,
+                reason,
+            )]);
         }
         if request.post_only && request.time_in_force != TimeInForce::Gtc {
             return Err(vec![local_reject(
@@ -759,7 +775,12 @@ impl BasedOrders {
         Ok(events)
     }
 
-    fn commission_in_quote(&mut self, commission: f64, asset: Option<&str>, fill_price: f64) -> f64 {
+    fn commission_in_quote(
+        &mut self,
+        commission: f64,
+        asset: Option<&str>,
+        fill_price: f64,
+    ) -> f64 {
         if !commission.is_finite() || commission == 0.0 {
             return 0.0;
         }
@@ -847,8 +868,8 @@ pub(crate) fn classify_reject(code: i64, msg: &str, is_cancel: bool) -> RejectRe
                 RejectReason::InvalidOrder(detail)
             }
         }
-        -1100 | -1101 | -1102 | -1115 | -1116 | -1117 | -1121 | -1130 | -2022 | -4028
-        | -4059 | -4061 | -5027 => RejectReason::InvalidOrder(detail),
+        -1100 | -1101 | -1102 | -1115 | -1116 | -1117 | -1121 | -1130 | -2022 | -4028 | -4059
+        | -4061 | -5027 => RejectReason::InvalidOrder(detail),
         -2025 => RejectReason::NoFreeSlot(detail),
         -2010 | -2019 | -2027 | -4047 | -4048 | -4088 => RejectReason::VenueError(detail),
         _ => RejectReason::VenueError(detail),

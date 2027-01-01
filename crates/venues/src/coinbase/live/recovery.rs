@@ -171,13 +171,15 @@ async fn settle_and_confirm(
             }
 
             if !unacknowledged.is_empty() {
-                let start_date = orders.oldest_unacknowledged_created_at_secs().and_then(|secs| {
-                    chrono::DateTime::from_timestamp(
-                        secs.saturating_sub(HISTORY_CLOCK_SKEW_SECS),
-                        0,
-                    )
-                    .map(|dt| dt.to_rfc3339())
-                });
+                let start_date = orders
+                    .oldest_unacknowledged_created_at_secs()
+                    .and_then(|secs| {
+                        chrono::DateTime::from_timestamp(
+                            secs.saturating_sub(HISTORY_CLOCK_SKEW_SECS),
+                            0,
+                        )
+                        .map(|dt| dt.to_rfc3339())
+                    });
                 match rest
                     .list_orders_filtered(Some(&product_id), &[], start_date.as_deref())
                     .await
@@ -286,7 +288,9 @@ fn advance_seq_during_recovery(
     expected_seq: &mut Option<u64>,
 ) -> Result<(), Interrupt> {
     let msg: Value = serde_json::from_str(text).map_err(|error| {
-        Interrupt::Lost(format!("{VENUE} sent invalid JSON during recovery ({error}): {text}"))
+        Interrupt::Lost(format!(
+            "{VENUE} sent invalid JSON during recovery ({error}): {text}"
+        ))
     })?;
     if msg["type"].as_str() == Some("error") {
         let reason = msg["message"]

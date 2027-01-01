@@ -215,7 +215,10 @@ mod tests {
         assert_eq!(balances.len(), 2);
         assert_eq!(balances[0].asset, "cbBTC");
         assert_eq!(balances[0].amount, "0.5");
-        assert_eq!((balances[1].asset.as_str(), balances[1].amount.as_str()), ("USDC", "50000"));
+        assert_eq!(
+            (balances[1].asset.as_str(), balances[1].amount.as_str()),
+            ("USDC", "50000")
+        );
     }
 
     #[test]
@@ -260,7 +263,10 @@ mod tests {
 
         // Straight native MON/USDC: MON stays first.
         let (url, server) = crate::mock_rpc::mock_rpc(vec![
-            ("eth_getBalance", serde_json::json!({ "result": TWENTY_FIVE_MON_HEX })),
+            (
+                "eth_getBalance",
+                serde_json::json!({ "result": TWENTY_FIVE_MON_HEX }),
+            ),
             call(USDC_BAL),
             call(SIX),
             call(USDC_SYMBOL),
@@ -277,12 +283,21 @@ mod tests {
         )
         .unwrap();
         server.join().unwrap();
-        assert_eq!((straight[0].asset.as_str(), straight[0].amount.as_str()), ("MON", "25"));
-        assert_eq!((straight[1].asset.as_str(), straight[1].amount.as_str()), ("USDC", "50000"));
+        assert_eq!(
+            (straight[0].asset.as_str(), straight[0].amount.as_str()),
+            ("MON", "25")
+        );
+        assert_eq!(
+            (straight[1].asset.as_str(), straight[1].amount.as_str()),
+            ("USDC", "50000")
+        );
 
         // Inverted native MON/MEME: MEME is named base so it is swapped to index 0.
         let (url, server) = crate::mock_rpc::mock_rpc(vec![
-            ("eth_getBalance", serde_json::json!({ "result": TWENTY_FIVE_MON_HEX })),
+            (
+                "eth_getBalance",
+                serde_json::json!({ "result": TWENTY_FIVE_MON_HEX }),
+            ),
             call(HUNDRED_18),
             call(EIGHTEEN),
             call(MEME_SYMBOL),
@@ -299,18 +314,30 @@ mod tests {
         )
         .unwrap();
         server.join().unwrap();
-        assert_eq!((inverted[0].asset.as_str(), inverted[0].amount.as_str()), ("MEME", "100"));
-        assert_eq!((inverted[1].asset.as_str(), inverted[1].amount.as_str()), ("MON", "25"));
+        assert_eq!(
+            (inverted[0].asset.as_str(), inverted[0].amount.as_str()),
+            ("MEME", "100")
+        );
+        assert_eq!(
+            (inverted[1].asset.as_str(), inverted[1].amount.as_str()),
+            ("MON", "25")
+        );
     }
 
     #[test]
     fn symbol_rpc_failure_errors_instead_of_silently_misordering_balances() {
         let call = |result: &str| ("eth_call", serde_json::json!({ "result": result }));
         let (url, server) = crate::mock_rpc::mock_rpc(vec![
-            ("eth_getBalance", serde_json::json!({ "result": TWENTY_FIVE_MON_HEX })),
+            (
+                "eth_getBalance",
+                serde_json::json!({ "result": TWENTY_FIVE_MON_HEX }),
+            ),
             call(USDC_BAL),
             call(SIX),
-            ("eth_call", serde_json::json!({ "error": { "code": -32000, "message": "rpc failed" } })),
+            (
+                "eth_call",
+                serde_json::json!({ "error": { "code": -32000, "message": "rpc failed" } }),
+            ),
         ]);
         let rpc = JsonRpc::new(&url, None).unwrap();
         let err = read_clmm_executor_balances(

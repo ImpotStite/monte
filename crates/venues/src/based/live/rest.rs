@@ -9,10 +9,10 @@ use super::super::{
     Category, ExchangeInfo, MarketDefinition, exchange_info_url, resolve_trading_symbol,
 };
 use crate::binance::{parse_perp_position_amt, parse_spot_asset_total};
+use crate::binance_compat::ServerClock;
 use crate::worker::now_timestamp_ns;
 use serde_json::Value;
 use std::sync::Arc;
-use crate::binance_compat::ServerClock;
 use std::time::Duration;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -143,10 +143,7 @@ impl Rest {
 
     /// Submit one order (`POST /fapi/v1/order` or `/api/v3/order`), returning
     /// `(send_start_ts, RestCallResult)`.
-    pub(super) async fn place_order(
-        &self,
-        params: &[(&str, String)],
-    ) -> (u64, RestCallResult) {
+    pub(super) async fn place_order(&self, params: &[(&str, String)]) -> (u64, RestCallResult) {
         let path = match self.category {
             Category::Spot => "/api/v3/order",
             Category::Perp => "/fapi/v1/order",
@@ -156,10 +153,7 @@ impl Rest {
     }
 
     /// Cancel one order (`DELETE /fapi/v1/order` or `/api/v3/order`).
-    pub(super) async fn cancel_order(
-        &self,
-        params: &[(&str, String)],
-    ) -> (u64, RestCallResult) {
+    pub(super) async fn cancel_order(&self, params: &[(&str, String)]) -> (u64, RestCallResult) {
         let path = match self.category {
             Category::Spot => "/api/v3/order",
             Category::Perp => "/fapi/v1/order",
@@ -169,10 +163,7 @@ impl Rest {
     }
 
     /// Modify one order (`PUT /fapi/v1/order`, Atlas atomic replace).
-    pub(super) async fn modify_order(
-        &self,
-        params: &[(&str, String)],
-    ) -> (u64, RestCallResult) {
+    pub(super) async fn modify_order(&self, params: &[(&str, String)]) -> (u64, RestCallResult) {
         self.timed_signed_call(reqwest::Method::PUT, "/fapi/v1/order", params)
             .await
     }
@@ -193,12 +184,17 @@ impl Rest {
         self.open_orders(&[]).await
     }
 
-    pub(super) async fn open_orders(&self, params: &[(&str, String)]) -> Result<Vec<(String, u64)>, String> {
+    pub(super) async fn open_orders(
+        &self,
+        params: &[(&str, String)],
+    ) -> Result<Vec<(String, u64)>, String> {
         let path = match self.category {
             Category::Spot => "/api/v3/openOrders",
             Category::Perp => "/fapi/v1/openOrders",
         };
-        let json = self.signed_request(reqwest::Method::GET, path, params).await?;
+        let json = self
+            .signed_request(reqwest::Method::GET, path, params)
+            .await?;
         let list = json
             .as_array()
             .ok_or_else(|| format!("Based openOrders is not an array: {json}"))?;
@@ -259,10 +255,11 @@ impl Rest {
             ("symbol", self.symbol.clone()),
             ("origClientOrderId", cloid.to_owned()),
         ];
-        match self.signed_call_raw(reqwest::Method::GET, path, &params, REQUEST_TIMEOUT).await {
-            RestCallResult::Ok(json) => {
-                RestOrderStatus::parse(&json, cloid, step).map(Some)
-            }
+        match self
+            .signed_call_raw(reqwest::Method::GET, path, &params, REQUEST_TIMEOUT)
+            .await
+        {
+            RestCallResult::Ok(json) => RestOrderStatus::parse(&json, cloid, step).map(Some),
             RestCallResult::ApiError { code: -2013, .. } => Ok(None),
             RestCallResult::ApiError { code, msg, .. } => {
                 Err(format!("Based order query failed ({code}): {msg}"))
@@ -455,7 +452,9 @@ impl Rest {
         let mut all_params = Vec::with_capacity(params.len() + 1);
         all_params.extend_from_slice(params);
         all_params.push(("recvWindow", DEFAULT_RECV_WINDOW_MS.to_string()));
-        let query = self.signer.signed_query(&all_params, self.adjusted_now_ms());
+        let query = self
+            .signer
+            .signed_query(&all_params, self.adjusted_now_ms());
         let url = format!("{}{path}?{query}", self.base_url);
 
         let send_start_ts = now_timestamp_ns();
@@ -480,7 +479,9 @@ impl Rest {
         let mut all_params = Vec::with_capacity(params.len() + 1);
         all_params.extend_from_slice(params);
         all_params.push(("recvWindow", DEFAULT_RECV_WINDOW_MS.to_string()));
-        let query = self.signer.signed_query(&all_params, self.adjusted_now_ms());
+        let query = self
+            .signer
+            .signed_query(&all_params, self.adjusted_now_ms());
         let url = format!("{}{path}?{query}", self.base_url);
         let resp = self
             .client

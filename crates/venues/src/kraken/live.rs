@@ -29,9 +29,9 @@ use crate::worker::{
     COMMAND_CAPACITY, UntimedRequests, VenueEvent, WorkerCommand, WorkerOutput, WorkerVenue,
     now_timestamp_ns,
 };
+use futures_util::StreamExt;
 use monte_core::InstrumentId;
 use monte_execution::{ExecutionError, OrderEvent, RejectReason};
-use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
@@ -113,10 +113,8 @@ fn start(
     .map_err(|error| error.message().to_owned())?;
 
     let mut orders = KrakenOrders::new(config.instrument, units, now_timestamp_ns());
-    let (base_balance, _quote_balance) = runtime.block_on(rest.balances(
-        &orders.units().base,
-        &orders.units().quote,
-    ))?;
+    let (base_balance, _quote_balance) =
+        runtime.block_on(rest.balances(&orders.units().base, &orders.units().quote))?;
     let base_lots = orders.units().signed_quantity_to_lots(base_balance)?;
     orders.set_base_balance_lots(base_lots);
 
@@ -427,8 +425,16 @@ impl Session {
     fn on_text(&mut self, text: &str) -> Result<(), SessionEnd> {
         if let Some(state) = &mut self.futures {
             return state
-                .dispatch(text, &mut self.orders, &self.output, futures::Phase::Trading)
-                .map_err(|error| SessionEnd::Fatal { error, connected: true });
+                .dispatch(
+                    text,
+                    &mut self.orders,
+                    &self.output,
+                    futures::Phase::Trading,
+                )
+                .map_err(|error| SessionEnd::Fatal {
+                    error,
+                    connected: true,
+                });
         }
         let value: Value = match serde_json::from_str(text) {
             Ok(value) => value,
@@ -466,10 +472,7 @@ impl Session {
             Ok(open) => {
                 for order in open {
                     if let Err(error) = self.rest.cancel_order_by_txid(&order.order_id).await {
-                        eprintln!(
-                            "Kraken cleanup cancel {} failed: {error}",
-                            order.order_id
-                        );
+                        eprintln!("Kraken cleanup cancel {} failed: {error}", order.order_id);
                     }
                 }
             }
@@ -503,25 +506,30 @@ pub(super) async fn open_session(websocket_url: &str, token: &str) -> Result<Soc
     )
     .await?;
 
-    within(HANDSHAKE_TIMEOUT, "Kraken executions subscribe ack", async {
-        loop {
-            let msg = next_json(&mut socket, VENUE).await?;
-            if msg["method"].as_str() == Some("subscribe")
-                && msg["result"]["channel"].as_str() == Some("executions")
-            {
-                if msg["success"].as_bool() == Some(true) {
-                    return Ok(());
+    within(
+        HANDSHAKE_TIMEOUT,
+        "Kraken executions subscribe ack",
+        async {
+            loop {
+                let msg = next_json(&mut socket, VENUE).await?;
+                if msg["method"].as_str() == Some("subscribe")
+                    && msg["result"]["channel"].as_str() == Some("executions")
+                {
+                    if msg["success"].as_bool() == Some(true) {
+                        return Ok(());
+                    }
+                    let error = msg["error"].as_str().unwrap_or("unknown subscribe error");
+                    return Err(format!("Kraken executions subscribe refused: {error}"));
                 }
-                let error = msg["error"].as_str().unwrap_or("unknown subscribe error");
-                return Err(format!("Kraken executions subscribe refused: {error}"));
+                if msg["method"].as_str() == Some("subscribe")
+                    && msg["success"].as_bool() == Some(false)
+                {
+                    let error = msg["error"].as_str().unwrap_or("unknown subscribe error");
+                    return Err(format!("Kraken subscribe refused: {error}"));
+                }
             }
-            if msg["method"].as_str() == Some("subscribe") && msg["success"].as_bool() == Some(false)
-            {
-                let error = msg["error"].as_str().unwrap_or("unknown subscribe error");
-                return Err(format!("Kraken subscribe refused: {error}"));
-            }
-        }
-    })
+        },
+    )
     .await?;
 
     Ok(socket)

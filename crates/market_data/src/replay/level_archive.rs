@@ -18,17 +18,17 @@
 use super::continuation::ReplayContinuation;
 use super::recorded_markets::market_dir_name;
 use super::segments::Segments;
-use crate::trade_order::TradeText;
-pub(super) use crate::trade_order::TradeText as ArchivedTradeType;
 use crate::avro_files::{discover_avro_files, ensure_partition_covers_end};
 use crate::level_events::{ArchivedTradeSide, Level, LevelChange, is_print};
+use crate::trade_order::TradeText;
+pub(super) use crate::trade_order::TradeText as ArchivedTradeType;
+use anyhow::{Context, Result, anyhow};
 use monte_core::{InstrumentId, Side, Timestamp};
 use monte_engine::{BookSnapshot, MarketDataPacket, MarketDataUpdate, SourceExchange};
 use monte_feed::{
     BookUpdate, BybitTradeUpdate, CoinbaseTradeUpdate, FeedBookLevel, LighterTradeUpdate,
     MultiLevelBookUpdate, OkxTradeUpdate, PublicTradeUpdate, TradeUpdate,
 };
-use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use std::path::Path;
 
@@ -736,9 +736,14 @@ fn read_events(
             .and_then(|seq| u64::try_from(seq).ok())
             .or_else(|| match &record.payload {
                 ArchivedPayload::Trade {
-                    trade_id_core_seq, trade_id, ..
+                    trade_id_core_seq,
+                    trade_id,
+                    ..
                 } => trade_id_core_seq.or_else(|| {
-                    trade_id.as_ref().map(TradeText::as_str).and_then(crate::atlas::parse_trade_core_seq)
+                    trade_id
+                        .as_ref()
+                        .map(TradeText::as_str)
+                        .and_then(crate::atlas::parse_trade_core_seq)
                 }),
                 _ => None,
             });
@@ -848,7 +853,11 @@ fn event_kind(archive: &LevelArchive, payload: &ArchivedPayload) -> LevelEventKi
                     _ => None,
                 },
                 batch_start: *batch_start,
-                trade_id: if buyer.is_none() { trade_id.clone() } else { None },
+                trade_id: if buyer.is_none() {
+                    trade_id.clone()
+                } else {
+                    None
+                },
                 trade_type: trade_type.clone(),
                 taker_order_id: taker_order_id.and_then(|v| v.0),
                 maker_order_id: maker_order_id.and_then(|v| v.0),

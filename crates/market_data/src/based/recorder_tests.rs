@@ -1,11 +1,10 @@
 use super::config::{BookStream, Config, MarketConfig};
+use super::*;
 use crate::binance::depth_snapshot::DepthSnapshot;
 use crate::binance::depth_snapshot::SnapshotResult;
-use super::*;
 use crate::level_events::Level;
 use crate::replay::based::{
-    load_test_packets as load_based_test_packets,
-    replay_archive_file as replay_based_archive_file,
+    load_test_packets as load_based_test_packets, replay_archive_file as replay_based_archive_file,
 };
 use monte_core::{InstrumentId, Side};
 use monte_engine::{LevelUpdate, MarketDataUpdatePayload, PublicTradeUpdate, SnapshotUpdate};
@@ -174,7 +173,9 @@ async fn diff_book_seeds_replays_updates_trades_and_handles_gaps() {
 
     // Also verify HistoricalSource resolves the recorded market via its Avro header.
     let end_ns = (now_timestamp_ns().unwrap() as u64) + 60_000_000_000;
-    let packets = load_based_test_packets(&root, &instrument, 1_793_585_000_000_000_000, end_ns, false).unwrap();
+    let packets =
+        load_based_test_packets(&root, &instrument, 1_793_585_000_000_000_000, end_ns, false)
+            .unwrap();
     assert!(!packets.is_empty());
 
     let _ = std::fs::remove_dir_all(&root);
@@ -231,8 +232,14 @@ async fn minute_image_and_non_market_trade_filtering_match_replay() {
             last_update_id: 101,
             event_time_ms: Some(1_793_585_071_700),
             transaction_time_ms: Some(1_793_585_071_700),
-            bids: vec![Level { price: 48500.0, size: 1.0 }],
-            asks: vec![Level { price: 48550.0, size: 2.0 }],
+            bids: vec![Level {
+                price: 48500.0,
+                size: 1.0,
+            }],
+            asks: vec![Level {
+                price: 48550.0,
+                size: 2.0,
+            }],
         }),
     })
     .unwrap();
@@ -266,7 +273,11 @@ async fn minute_image_and_non_market_trade_filtering_match_replay() {
         .iter()
         .filter(|u| matches!(u.payload, MarketDataUpdatePayload::Snapshot(_)))
         .collect();
-    assert_eq!(snapshots.len(), 2, "expected initial snapshot + minute image");
+    assert_eq!(
+        snapshots.len(),
+        2,
+        "expected initial snapshot + minute image"
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -1,7 +1,7 @@
+use chrono::{DateTime, SecondsFormat, Utc};
 use monte_config::{SignalConfig, SignalSamplingConfig};
 use monte_core::{SignalId, Timestamp};
 use monte_signals::{SignalSnapshot, SignalValue};
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

@@ -73,12 +73,12 @@ pub(crate) fn validate_crystal_venue(
             "must be a 0x-prefixed 20-byte address",
         )),
         Some(_) => {}
-        None if venue.network == Some(CrystalNetworkConfig::Testnet) => errors.push(
-            ValidationError::new(
+        None if venue.network == Some(CrystalNetworkConfig::Testnet) => {
+            errors.push(ValidationError::new(
                 "venue.router_address",
                 "required with network testnet: the default router is Crystal's mainnet deployment",
-            ),
-        ),
+            ))
+        }
         None => {}
     }
     if venue.deposited_balances.is_none() {

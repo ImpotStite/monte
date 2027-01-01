@@ -24,14 +24,13 @@ use crate::level_events::{ArchivedTradeSide, LevelPayload, TradeExtra};
 use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
 };
-use crate::recorder_output;
 use crate::recorder_common::{
     AvroCodecChoice, IMAGE_TICK, ShutdownSignal, next_image_ns, now_timestamp_ns,
     optional_long_value, periodic_images_enabled,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{ReadyFrames, connect_websocket};
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
-use monte_core::Side;
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Schema, types::Value};
 use book::{Book, ParsedLevel, Precision, ScaledLevel};
@@ -39,6 +38,7 @@ use chrono::DateTime;
 use config::{Config, MarketConfig};
 use dotenvy::dotenv;
 use futures_util::{Sink, SinkExt, StreamExt};
+use monte_core::Side;
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use std::{collections::HashMap, path::PathBuf};
@@ -992,9 +992,7 @@ impl BookData {
         parsed
             .iter()
             .zip(raw)
-            .map(|(level, raw)| {
-                ScaledLevel::from_parsed(*level, raw.price.get(), raw.qty.get())
-            })
+            .map(|(level, raw)| ScaledLevel::from_parsed(*level, raw.price.get(), raw.qty.get()))
             .collect()
     }
 }

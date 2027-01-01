@@ -4,9 +4,7 @@ use crate::RuntimeBuildError;
 use crate::worker_venue::{WorkerLiveExecutionVenue, guard};
 use monte_config::{ExtendedNetworkConfig, ExtendedVenueConfig, VenueConfig};
 use monte_strategy::OrderSizeRules;
-use monte_venues::extended::{
-    ExtendedLiveConfig, ExtendedNetwork, connect_extended_live_venue,
-};
+use monte_venues::extended::{ExtendedLiveConfig, ExtendedNetwork, connect_extended_live_venue};
 use monte_venues::strategy_key;
 use std::time::Duration;
 
@@ -17,7 +15,9 @@ pub fn extended_network(venue: &ExtendedVenueConfig) -> ExtendedNetwork {
     }
 }
 
-pub fn extended_venue_config(venue: &VenueConfig) -> Result<&ExtendedVenueConfig, RuntimeBuildError> {
+pub fn extended_venue_config(
+    venue: &VenueConfig,
+) -> Result<&ExtendedVenueConfig, RuntimeBuildError> {
     match venue {
         VenueConfig::Extended(venue) => Ok(venue),
         other => Err(RuntimeBuildError::UnsupportedVenue(
@@ -33,7 +33,10 @@ pub fn extended_shutdown_grace(venue: &ExtendedVenueConfig) -> Duration {
 /// Non-secret account label derived from the Extended API key fingerprint.
 pub fn extended_account_label(venue: &ExtendedVenueConfig) -> Result<String, String> {
     let api_key = strategy_key::from_env_named(venue.api_key_env())?;
-    Ok(format!("extended-{}", strategy_key::api_key_fingerprint(&api_key)))
+    Ok(format!(
+        "extended-{}",
+        strategy_key::api_key_fingerprint(&api_key)
+    ))
 }
 
 pub fn build_extended_live_venue(
@@ -60,9 +63,8 @@ pub fn build_extended_live_venue(
     // strategies with different API keys on the same sub-account cannot collide.
     let key_fp = strategy_key::api_key_fingerprint(&api_key);
     crate::wallet_lock::claim_extended_key(&key_fp)?;
-    let stark_signer =
-        monte_venues::extended::signing::StarkSigner::from_hex(&stark_private_key)
-            .map_err(venue_error)?;
+    let stark_signer = monte_venues::extended::signing::StarkSigner::from_hex(&stark_private_key)
+        .map_err(venue_error)?;
     let pub_fp = strategy_key::api_key_fingerprint(&stark_signer.public_key_hex());
     crate::wallet_lock::claim_extended_account(&pub_fp)?;
 

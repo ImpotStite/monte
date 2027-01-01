@@ -844,7 +844,16 @@ mod tests {
                 ),
             ];
             let events = correlate_pool_block_logs(MKT, YT, 1, 3_000, &logs, 1).unwrap();
-            let [(PendleEvent::Swap { is_yt_trade: true, yt_amount, .. }, _)] = events.as_slice()
+            let [
+                (
+                    PendleEvent::Swap {
+                        is_yt_trade: true,
+                        yt_amount,
+                        ..
+                    },
+                    _,
+                ),
+            ] = events.as_slice()
             else {
                 panic!("{events:?}")
             };

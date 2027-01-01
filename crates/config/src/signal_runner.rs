@@ -1074,7 +1074,9 @@ mod tests {
             .expect("disjoint top-level and feed_overrides silence limits");
         let effective = parsed.effective_max_feed_silence_seconds();
         assert_eq!(
-            effective.get(&InstrumentId::from("BINANCE.BTCUSDT")).copied(),
+            effective
+                .get(&InstrumentId::from("BINANCE.BTCUSDT"))
+                .copied(),
             Some(10.0)
         );
         // feed_settings applies only where neither of them does.

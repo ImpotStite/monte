@@ -35,7 +35,11 @@ pub struct WsOrderMessage {
     pub side: String,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub price: String,
-    #[serde(rename = "type", default, deserialize_with = "deserialize_null_default")]
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub msg_type: String,
     #[serde(default)]
     pub status: Option<String>,
@@ -558,11 +562,7 @@ impl PolymarketOrderTracker {
         let venue_ts = parse_ws_timestamp_ns(msg.timestamp.as_ref());
         let event_ts = venue_ts.unwrap_or_else(now_timestamp_ns);
         let msg_type = msg.msg_type.to_ascii_uppercase();
-        let status = msg
-            .status
-            .as_deref()
-            .unwrap_or("")
-            .to_ascii_uppercase();
+        let status = msg.status.as_deref().unwrap_or("").to_ascii_uppercase();
 
         order.observe_matched(msg.size_matched.as_deref())?;
         if msg_type == "CANCELLATION"
@@ -1185,8 +1185,18 @@ mod tests {
         let events = tracker
             .on_ws_trade(&serde_json::from_value(msg).unwrap())
             .unwrap();
-        let [VenueEvent { event: OrderEvent::Filled { price, quantity, fee_quote, .. }, .. }] =
-            &events[..]
+        let [
+            VenueEvent {
+                event:
+                    OrderEvent::Filled {
+                        price,
+                        quantity,
+                        fee_quote,
+                        ..
+                    },
+                ..
+            },
+        ] = &events[..]
         else {
             panic!("expected one fill, got {events:?}");
         };
@@ -1212,7 +1222,13 @@ mod tests {
             let events = tracker
                 .on_ws_trade(&serde_json::from_value(msg).unwrap())
                 .unwrap();
-            let [VenueEvent { event: OrderEvent::Filled { price, .. }, .. }] = &events[..] else {
+            let [
+                VenueEvent {
+                    event: OrderEvent::Filled { price, .. },
+                    ..
+                },
+            ] = &events[..]
+            else {
                 panic!("expected one fill, got {events:?}");
             };
             assert_eq!(*price, 0.60, "{bad}");
@@ -1267,7 +1283,13 @@ mod tests {
                 ..ws_fill("t1", "0x2", "4", "MATCHED")
             })
             .unwrap();
-        assert!(matches!(f1[0].event, OrderEvent::Filled { left_book: false, .. }));
+        assert!(matches!(
+            f1[0].event,
+            OrderEvent::Filled {
+                left_book: false,
+                ..
+            }
+        ));
         assert!(tracker.has_open_orders());
 
         let f2 = tracker
@@ -1277,7 +1299,13 @@ mod tests {
                 ..ws_fill("t2", "0x2", "4", "MATCHED")
             })
             .unwrap();
-        assert!(matches!(f2[0].event, OrderEvent::Filled { left_book: true, .. }));
+        assert!(matches!(
+            f2[0].event,
+            OrderEvent::Filled {
+                left_book: true,
+                ..
+            }
+        ));
         assert!(!tracker.has_open_orders());
     }
 
@@ -1316,7 +1344,10 @@ mod tests {
                 ("t1", "10.4", OrderStatus::Resting),
                 ("t2", "5.6", OrderStatus::Filled),
             ] {
-                for ev in tracker.on_ws_trade(&ws_fill(id, "pm", size, "MATCHED")).unwrap() {
+                for ev in tracker
+                    .on_ws_trade(&ws_fill(id, "pm", size, "MATCHED"))
+                    .unwrap()
+                {
                     manager.apply_order_event(ev.event).unwrap();
                 }
                 let order = manager.live_order(&request.internal_order_id).unwrap();
@@ -1342,8 +1373,13 @@ mod tests {
             (0.57, 100.0, vec![("0.57", "100")]),
         ] {
             let mut tracker = PolymarketOrderTracker::new(TOK.to_owned(), COND.to_owned());
-            let mut request =
-                submit_req("pm-1", Side::Buy, OrderType::Limit, TimeInForce::Ioc, quantity);
+            let mut request = submit_req(
+                "pm-1",
+                Side::Buy,
+                OrderType::Limit,
+                TimeInForce::Ioc,
+                quantity,
+            );
             request.price = limit;
             accept_order(&mut tracker, request, "pm", "delayed");
             for (i, (price, size)) in fills.iter().enumerate() {
@@ -2320,24 +2356,32 @@ mod tests {
             },
         );
         assert_eq!(closed.len(), 2);
-        assert!(matches!(&closed[0].event, OrderEvent::CancelAccepted { internal_order_id, .. }
-            if internal_order_id.as_str() == "a"));
-        assert!(matches!(&closed[1].event, OrderEvent::Expired { internal_order_id, .. }
-            if internal_order_id.as_str() == "b"));
-        let individual = tracker.on_ws_order(&WsOrderMessage {
-            id: "0xc".to_owned(),
-            market: COND.to_owned(),
-            asset_id: TOK.to_owned(),
-            side: "BUY".to_owned(),
-            price: "0.50".to_owned(),
-            msg_type: "CANCELLATION".to_owned(),
-            status: Some("CANCELED".to_owned()),
-            original_size: None,
-            size_matched: None,
-            timestamp: None,
-        }).unwrap();
-        assert!(matches!(&individual[0].event, OrderEvent::CancelAccepted { internal_order_id, .. }
-            if internal_order_id.as_str() == "c"));
+        assert!(
+            matches!(&closed[0].event, OrderEvent::CancelAccepted { internal_order_id, .. }
+            if internal_order_id.as_str() == "a")
+        );
+        assert!(
+            matches!(&closed[1].event, OrderEvent::Expired { internal_order_id, .. }
+            if internal_order_id.as_str() == "b")
+        );
+        let individual = tracker
+            .on_ws_order(&WsOrderMessage {
+                id: "0xc".to_owned(),
+                market: COND.to_owned(),
+                asset_id: TOK.to_owned(),
+                side: "BUY".to_owned(),
+                price: "0.50".to_owned(),
+                msg_type: "CANCELLATION".to_owned(),
+                status: Some("CANCELED".to_owned()),
+                original_size: None,
+                size_matched: None,
+                timestamp: None,
+            })
+            .unwrap();
+        assert!(
+            matches!(&individual[0].event, OrderEvent::CancelAccepted { internal_order_id, .. }
+            if internal_order_id.as_str() == "c")
+        );
         assert!(!tracker.has_open_orders());
     }
 
@@ -2488,8 +2532,18 @@ mod tests {
 
         // Both orders receive WS CANCELLATION with partial size_matched before
         // their trades arrive, holding closure in `deferred_close`.
-        assert!(tracker.on_ws_order(&cancellation("0xda", Some("4"))).unwrap().is_empty());
-        assert!(tracker.on_ws_order(&cancellation("0xdb", Some("3"))).unwrap().is_empty());
+        assert!(
+            tracker
+                .on_ws_order(&cancellation("0xda", Some("4")))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            tracker
+                .on_ws_order(&cancellation("0xdb", Some("3")))
+                .unwrap()
+                .is_empty()
+        );
 
         // `not_canceled` reply for `a` and HTTP error for `b` must not emit
         // CancelRejected while `deferred_close` is pending.
@@ -2502,14 +2556,20 @@ mod tests {
                 not_canceled,
             },
         );
-        assert!(resp_events.is_empty(), "expected no events, got {resp_events:?}");
+        assert!(
+            resp_events.is_empty(),
+            "expected no events, got {resp_events:?}"
+        );
 
         let err_events = tracker.on_cancel_all_error(
             std::slice::from_ref(&b),
             RejectReason::NotSent("timeout".to_owned()),
             30,
         );
-        assert!(err_events.is_empty(), "expected no events, got {err_events:?}");
+        assert!(
+            err_events.is_empty(),
+            "expected no events, got {err_events:?}"
+        );
 
         // Trailing fills flush DeferredClose::CancelAccepted cleanly into OrderManager.
         for (fill_id, oid, size, internal_id, expected_qty) in [

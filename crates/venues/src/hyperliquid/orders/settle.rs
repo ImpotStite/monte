@@ -76,7 +76,9 @@ impl GroupPlan {
 
     pub(super) fn covers_parked_fills(&self, orders: &HyperliquidOrders) -> bool {
         orders.parked_fills.iter().all(|fill| {
-            fill["tid"].as_u64().and_then(|tid| self.tids.get(&tid))
+            fill["tid"]
+                .as_u64()
+                .and_then(|tid| self.tids.get(&tid))
                 .is_some_and(|oid| fill["oid"] == *oid)
         })
     }
@@ -247,8 +249,7 @@ impl HyperliquidOrders {
                 rows.entry(oid).or_insert((wire, update));
             } else if let Some((_, previous)) = rows.insert(oid, (wire, update))
                 && previous["status"] != "open"
-                && (previous["status"] != update["status"]
-                    || previous["order"] != update["order"])
+                && (previous["status"] != update["status"] || previous["order"] != update["order"])
             {
                 return Err(fatal(format!(
                     "conflicting Hyperliquid terminal history for oid {oid}"

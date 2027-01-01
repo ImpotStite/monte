@@ -30,7 +30,10 @@ impl ArcusKey {
     /// A key for reads, which are not signed.
     pub(super) fn unused() -> Self {
         let signing = SigningKey::from_bytes(&[0; 32]);
-        Self { signing, api_key: String::new() }
+        Self {
+            signing,
+            api_key: String::new(),
+        }
     }
 
     /// The public key in hex, which names the key to the venue.
@@ -45,7 +48,9 @@ impl ArcusKey {
 
 impl std::fmt::Debug for ArcusKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ArcusKey").field("api_key", &self.api_key).finish_non_exhaustive()
+        f.debug_struct("ArcusKey")
+            .field("api_key", &self.api_key)
+            .finish_non_exhaustive()
     }
 }
 
@@ -84,7 +89,9 @@ impl RequestClock {
         let now = crate::worker::now_timestamp_ns();
         let last = self
             .0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| Some(now.max(last + 1)))
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+                Some(now.max(last + 1))
+            })
             .expect("always updates");
         now.max(last + 1)
     }
@@ -222,11 +229,21 @@ mod tests {
     #[test]
     fn messages_sort_their_keys_and_bind_the_session() {
         assert_eq!(
-            placement_message(&account(), &placement(Side::Buy, TimeInForce::Alo), 7, Some("s1")),
+            placement_message(
+                &account(),
+                &placement(Side::Buy, TimeInForce::Alo),
+                7,
+                Some("s1")
+            ),
             r#"{"ad":"0xabcdef0123456789abcdef0123456789abcdef01","ai":3,"c":"monte-1","ct":7,"g":1801875970000000000,"m":1,"op":1,"p":478950,"q":100000,"r":0,"s":0,"sid":"s1","t":3,"v":1}"#
         );
         assert_eq!(
-            placement_message(&account(), &placement(Side::Sell, TimeInForce::Ioc), 7, None),
+            placement_message(
+                &account(),
+                &placement(Side::Sell, TimeInForce::Ioc),
+                7,
+                None
+            ),
             r#"{"ad":"0xabcdef0123456789abcdef0123456789abcdef01","ai":3,"c":"monte-1","ct":7,"g":1801875970000000000,"m":1,"op":1,"p":478950,"q":100000,"r":0,"s":1,"t":2,"v":1}"#
         );
         assert_eq!(
@@ -237,7 +254,10 @@ mod tests {
             cancel_message(&account(), 1, "38ad1d62154342e3", 8, None),
             r#"{"ad":"0xabcdef0123456789abcdef0123456789abcdef01","ai":3,"ct":8,"id":"38ad1d62154342e3","m":1,"op":2,"v":1}"#
         );
-        assert_eq!(action_message("scheduleCancel", r#"{"a":1}"#, 9), r#"9scheduleCancel{"a":1}"#);
+        assert_eq!(
+            action_message("scheduleCancel", r#"{"a":1}"#, 9),
+            r#"9scheduleCancel{"a":1}"#
+        );
     }
 
     #[test]
@@ -253,7 +273,10 @@ mod tests {
 
     #[test]
     fn accounts_are_validated_and_lower_cased() {
-        assert_eq!(account().address(), "0xabcdef0123456789abcdef0123456789abcdef01");
+        assert_eq!(
+            account().address(),
+            "0xabcdef0123456789abcdef0123456789abcdef01"
+        );
         assert!(ArcusAccount::new("0x12", 0).is_err());
         assert!(ArcusAccount::new("0xabcdef0123456789abcdef0123456789abcdef01", 10).is_err());
     }

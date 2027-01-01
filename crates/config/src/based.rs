@@ -71,11 +71,7 @@ impl BasedVenueConfig {
         if let Some(category) = self.category {
             return Some(category);
         }
-        let symbol = self
-            .instrument
-            .as_ref()?
-            .as_str()
-            .strip_prefix("BASED.")?;
+        let symbol = self.instrument.as_ref()?.as_str().strip_prefix("BASED.")?;
         Some(if monte_core::is_perp_symbol(symbol) {
             BasedCategoryConfig::Perp
         } else {

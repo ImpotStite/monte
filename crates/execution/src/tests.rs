@@ -76,17 +76,29 @@ fn a_cancelled_trade_takes_its_fill_back_once() {
 
     // Neither a fill that never happened nor the wrong side is taken back.
     assert!(manager.apply_order_event(reversal("c", Side::Buy)).is_err());
-    assert!(manager.apply_order_event(reversal("a", Side::Sell)).is_err());
+    assert!(
+        manager
+            .apply_order_event(reversal("a", Side::Sell))
+            .is_err()
+    );
     assert_eq!(manager.live_order(&id).unwrap(), &before);
 
-    assert!(manager.apply_order_event(reversal("a", Side::Buy)).unwrap().is_some());
+    assert!(
+        manager
+            .apply_order_event(reversal("a", Side::Buy))
+            .unwrap()
+            .is_some()
+    );
     let order = manager.live_order(&id).unwrap();
     assert_eq!((order.filled_quantity, order.fee_quote), (1.0, 0.25));
     assert_eq!(order.status, before.status);
     assert_eq!(order.remaining_quantity, before.remaining_quantity);
 
     // Repeats of the cancellation or of the original fill change nothing.
-    assert_eq!(manager.apply_order_event(reversal("a", Side::Buy)), Ok(None));
+    assert_eq!(
+        manager.apply_order_event(reversal("a", Side::Buy)),
+        Ok(None)
+    );
     assert_eq!(manager.apply_order_event(fill("a")), Ok(None));
     assert_eq!(manager.live_order(&id).unwrap().filled_quantity, 1.0);
 }
@@ -454,7 +466,10 @@ fn a_fill_on_an_order_being_modified_was_canceling() {
             left_book: false,
         };
         manager.apply_order_event(fill).unwrap();
-        assert_eq!(manager.live_order(&order).unwrap().filled_while_canceling, expected);
+        assert_eq!(
+            manager.live_order(&order).unwrap().filled_while_canceling,
+            expected
+        );
     }
 }
 
@@ -2819,14 +2834,17 @@ fn late_non_fill_events_for_pruned_order_are_ignored_and_fills_error() {
     // Pruned Rejected, Expired, and partially-filled Canceled orders also fail closed on late fills.
     let mut rejected = OrderManager::new("Strategy:test");
     let rej_reqs = rejected
-        .apply_intents([OrderIntent::SubmitLimit {
-            actor_id: ActorId::from("Quoter:q1"),
-            instrument: InstrumentId::from("KURU1.MONUSDC"),
-            side: Side::Buy,
-            price: 99.5,
-            quantity: 10.0,
-            post_only: true,
-        }], 100)
+        .apply_intents(
+            [OrderIntent::SubmitLimit {
+                actor_id: ActorId::from("Quoter:q1"),
+                instrument: InstrumentId::from("KURU1.MONUSDC"),
+                side: Side::Buy,
+                price: 99.5,
+                quantity: 10.0,
+                post_only: true,
+            }],
+            100,
+        )
         .unwrap();
     let rej_id = rej_reqs[0].internal_order_id().clone();
     rejected
@@ -3523,7 +3541,13 @@ fn pendle_lob_small_passive_fill_can_pay_the_rounded_unit() {
     assert!(accepts(pt, Side::Sell, 0.996_342_1, 0.049_817 / 0.05, 0.05));
     // Two units more are not a rounding.
     assert!(!accepts(yt, Side::Buy, 0.003_657_9, 0.018_292 / 5.0, 5.0));
-    assert!(!accepts("KURU2.MONUSDC", Side::Buy, 0.003_657_9, 0.018_290 / 5.0, 5.0));
+    assert!(!accepts(
+        "KURU2.MONUSDC",
+        Side::Buy,
+        0.003_657_9,
+        0.018_290 / 5.0,
+        5.0
+    ));
 }
 
 #[test]
@@ -3548,7 +3572,10 @@ fn passive_fill_worse_than_limit_is_rejected_for_open_canceled_and_expired_order
             })
             .unwrap_err();
         assert!(
-            matches!(error, OrderManagerError::InvalidOrder { field: "price", .. }),
+            matches!(
+                error,
+                OrderManagerError::InvalidOrder { field: "price", .. }
+            ),
             "expected price error for {bad_price}, got {error:?}"
         );
     }
@@ -3830,7 +3857,12 @@ fn duplicate_rejected_and_expired_events_are_idempotent() {
         reason: RejectReason::PostOnlyWouldCross("post-only order would cross".to_owned()),
         transaction_hash: None,
     };
-    assert!(rejected.apply_order_event(reject_event(110)).unwrap().is_some());
+    assert!(
+        rejected
+            .apply_order_event(reject_event(110))
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(status(&rejected, &bid), OrderStatus::Rejected);
     assert_eq!(rejected.apply_order_event(reject_event(111)).unwrap(), None);
     assert_eq!(status(&rejected, &bid), OrderStatus::Rejected);
@@ -3841,7 +3873,12 @@ fn duplicate_rejected_and_expired_events_are_idempotent() {
         internal_order_id: bid.clone(),
         transaction_hash: None,
     };
-    assert!(expired.apply_order_event(expire_event(120)).unwrap().is_some());
+    assert!(
+        expired
+            .apply_order_event(expire_event(120))
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(status(&expired, &bid), OrderStatus::Expired);
     assert_eq!(expired.apply_order_event(expire_event(121)).unwrap(), None);
     assert_eq!(status(&expired, &bid), OrderStatus::Expired);
@@ -3878,7 +3915,10 @@ fn cancel_rejected_as_already_filled_moves_pending_submit_and_cancel_to_pending_
             101,
         )
         .unwrap();
-    assert_eq!(status(&manager, &order_id), OrderStatus::PendingSubmitAndCancel);
+    assert_eq!(
+        status(&manager, &order_id),
+        OrderStatus::PendingSubmitAndCancel
+    );
 
     // Other cancel rejections on PendingSubmitAndCancel still revert to PendingSubmit.
     manager
@@ -3901,7 +3941,10 @@ fn cancel_rejected_as_already_filled_moves_pending_submit_and_cancel_to_pending_
             103,
         )
         .unwrap();
-    assert_eq!(status(&manager, &order_id), OrderStatus::PendingSubmitAndCancel);
+    assert_eq!(
+        status(&manager, &order_id),
+        OrderStatus::PendingSubmitAndCancel
+    );
 
     manager
         .apply_order_event(cancel_rejected(
@@ -4075,7 +4118,10 @@ fn grouped_fill_was_canceling_only_if_every_candidate_was() {
         let first = trade("first").into_event(126);
         let record = first.internal_order_id().clone();
         manager.apply_order_event(first).unwrap().unwrap();
-        assert_eq!(manager.live_order(&record).unwrap().filled_while_canceling, expected);
+        assert_eq!(
+            manager.live_order(&record).unwrap().filled_while_canceling,
+            expected
+        );
 
         // Canceling the newest one too does not change the answer.
         let cancel = OrderIntent::Cancel {
@@ -4085,7 +4131,10 @@ fn grouped_fill_was_canceling_only_if_every_candidate_was() {
         };
         manager.apply_intents([cancel], 127).unwrap();
         let newest = InternalOrderId::from("Strategy:test|Quoter:q1|buy|4");
-        assert_eq!(status(&manager, &newest), OrderStatus::PendingSubmitAndCancel);
+        assert_eq!(
+            status(&manager, &newest),
+            OrderStatus::PendingSubmitAndCancel
+        );
         manager
             .apply_order_event(trade("second").into_event(128))
             .unwrap()
@@ -4124,7 +4173,10 @@ fn late_ack_after_pre_ack_cancel_was_accepted_changes_nothing() {
             101,
         )
         .unwrap();
-    assert_eq!(status(&manager, &order_id), OrderStatus::PendingSubmitAndCancel);
+    assert_eq!(
+        status(&manager, &order_id),
+        OrderStatus::PendingSubmitAndCancel
+    );
 
     manager
         .apply_order_event(OrderEvent::CancelAccepted {

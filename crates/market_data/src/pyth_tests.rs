@@ -1772,7 +1772,9 @@ fn a_backfill_filters_out_of_range_rows_and_refuses_repeated_cursor() {
     );
 
     // 2. A repeated pagination cursor fails loudly instead of looping forever.
-    let rest_loop = fake_rest(&runtime, move |_| (200, json!({"data": [], "next": "stuck"})));
+    let rest_loop = fake_rest(&runtime, move |_| {
+        (200, json!({"data": [], "next": "stuck"}))
+    });
     with_pyth_env(
         "pyth_backfill_cursor_loop",
         &[json!({"pyth_lazer_id": XAU})],

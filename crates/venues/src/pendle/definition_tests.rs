@@ -612,10 +612,20 @@ async fn resolves_older_factory_versions_via_chain_allowlist_and_refuses_unknown
             factory_address: factory.to_owned(),
             ..base_mkt.clone()
         };
-        let def = resolve(cid, factory, ROUTER_V4, SUSDE_MARKET, PendleTokenKind::Pt, &mkt)
-            .unwrap();
+        let def = resolve(
+            cid,
+            factory,
+            ROUTER_V4,
+            SUSDE_MARKET,
+            PendleTokenKind::Pt,
+            &mkt,
+        )
+        .unwrap();
         assert_eq!(def.accounting_asset_symbol, expected_native, "chain {cid}");
-        assert_eq!(def.instrument, format!("PENDLE.{cid}.PT_SUSDE_28JAN2027_9BF15C"));
+        assert_eq!(
+            def.instrument,
+            format!("PENDLE.{cid}.PT_SUSDE_28JAN2027_9BF15C")
+        );
     }
 
     let xlayer_mixed = ChainMarket {
@@ -640,7 +650,10 @@ async fn resolves_older_factory_versions_via_chain_allowlist_and_refuses_unknown
         &xlayer_mixed,
     )
     .unwrap();
-    assert_eq!(xlayer_def.instrument, "PENDLE.196.YT_SUSDAT_24JUN2027_56D13F");
+    assert_eq!(
+        xlayer_def.instrument,
+        "PENDLE.196.YT_SUSDAT_24JUN2027_56D13F"
+    );
     assert!(!xlayer_def.is_scaled18);
 
     let paxgy = ChainMarket {

@@ -1,8 +1,8 @@
 use crate::process::SampleBbo;
+use anyhow::{Result, anyhow, bail};
 use monte_config::SamplerConfig;
 use monte_core::{InstrumentId, SignalId};
 use monte_engine::{MarketDataEngine, MarketDataEngineCycle};
-use anyhow::{Result, anyhow, bail};
 use serde_json::Value as JsonValue;
 
 pub(crate) struct SamplerNode {

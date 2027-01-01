@@ -119,9 +119,7 @@ fn failed_write_propagates_without_releasing_the_row() {
     sampling.sampler_fired_buf[0] = true;
     sampling.append_row(SECOND, &engine);
     let mut full_writer = &mut [0_u8; 0][..];
-    let error = sampling
-        .write_ready(&mut full_writer, false)
-        .unwrap_err();
+    let error = sampling.write_ready(&mut full_writer, false).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::WriteZero);
     assert_eq!(sampling.rows.len(), 1);
     assert_eq!(sampling.first_row_index, 0);
@@ -170,7 +168,9 @@ fn csv_header_escapes_special_characters() {
         "col\ninjected".to_owned(),
     ];
     let mut output = Vec::new();
-    output.write_header(&sampling.columns, &sampling.column_types).unwrap();
+    output
+        .write_header(&sampling.columns, &sampling.column_types)
+        .unwrap();
     assert_eq!(
         String::from_utf8(output).unwrap(),
         "timestamp,\"col,with,comma\",\"col\"\"quote\"\"\",\"col\ninjected\"\n"

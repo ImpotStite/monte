@@ -9,22 +9,22 @@ use crate::live_publish::{
     new_publisher_session_id,
 };
 use crate::recorded_instruments::RECORDED_INSTRUMENTS_ENV;
-use crate::recorder_output;
 use crate::recorder_common::{
     WsStr, normalize_symbol, now_timestamp_ns, optional_long_value, optional_value,
     parse_decimal_f64, periodic_images_enabled, timestamp_ms_to_ns,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{
     Connection, Handled, ReadyFrames, Session, bail_lost, connect_websocket, record_connections,
 };
 use crate::replay::binance_book::{BinanceBookState, is_valid_bbo};
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
-use monte_core::Side;
-use monte_venues::binance;
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Schema, types::Value};
 use dotenvy::dotenv;
 use futures_util::{Sink, SinkExt, StreamExt, future::try_join_all};
+use monte_core::Side;
+use monte_venues::binance;
 use serde::{Deserialize, de};
 #[cfg(test)]
 use serde_json::Value as JsonValue;
@@ -81,10 +81,10 @@ pub(crate) mod depth_snapshot;
 mod diff_book;
 mod sbe;
 
-use config::{BinanceCategory, BookStream, Config, MarketConfig, market_streams};
-pub(crate) use diff_book::{FastGapLog, level_changes};
 use crate::binance::depth_snapshot::{SnapshotFetcher, SnapshotResult};
+use config::{BinanceCategory, BookStream, Config, MarketConfig, market_streams};
 use diff_book::DiffBook;
+pub(crate) use diff_book::{FastGapLog, level_changes};
 use sbe::SbeStreamEvent;
 
 pub async fn run_from_env() -> Result<()> {
@@ -528,7 +528,9 @@ impl CategoryApp {
             let result = self.handle_book_ticker(envelope.data.get(), received_timestamp_ns);
             self.book_ticker_frames += 1;
             if self.book_ticker_frames == 1
-                || self.book_ticker_frames.is_multiple_of(HIGH_RATE_AUDIT_EVERY)
+                || self
+                    .book_ticker_frames
+                    .is_multiple_of(HIGH_RATE_AUDIT_EVERY)
             {
                 self.warn_unknown_fields("bookTicker", envelope.data, BOOK_TICKER_FIELDS);
             }
@@ -715,8 +717,8 @@ impl CategoryApp {
     }
 
     fn handle_book_ticker(&mut self, data: &str, received_timestamp_ns: i64) -> Result<()> {
-        let tick: WsBookTicker<'_> = serde_json::from_str(data)
-            .context("failed to decode Binance bookTicker message")?;
+        let tick: WsBookTicker<'_> =
+            serde_json::from_str(data).context("failed to decode Binance bookTicker message")?;
         let symbol = normalize_symbol(&tick.symbol);
         let event_timestamp_ns = tick
             .event_time_ms
@@ -898,13 +900,11 @@ impl MarketRuntime {
     /// Publish and archive an arbitrated USD-M `@depth@0ms` fast-path diff.
     fn append_fast_l2_event(&mut self, update_id: i64, event: BinanceEvent) -> Result<()> {
         let updates = match &event.payload {
-            BinancePayload::L2Update { changes } => {
-                self.book_state.apply_fast_l2_update_live(
-                    update_id,
-                    event.previous_final_update_id,
-                    changes,
-                )
-            }
+            BinancePayload::L2Update { changes } => self.book_state.apply_fast_l2_update_live(
+                update_id,
+                event.previous_final_update_id,
+                changes,
+            ),
             _ => Vec::new(),
         };
         let sequence_number = self.live.add(
@@ -945,10 +945,9 @@ impl MarketRuntime {
                 self.book_state
                     .apply_snapshot_live(event.source_sequence, bids, asks)
             }
-            BinancePayload::L2Update { changes } => {
-                self.book_state
-                    .apply_l2_update_live(event.source_sequence, changes)
-            }
+            BinancePayload::L2Update { changes } => self
+                .book_state
+                .apply_l2_update_live(event.source_sequence, changes),
             BinancePayload::Bbo {
                 bid_price,
                 bid_size,
@@ -1037,11 +1036,7 @@ fn check_sbe_control_text(text: &str) -> Result<()> {
     }
     if let Ok(frame) = serde_json::from_str::<SbeControlFrame>(text) {
         let is_shutdown = frame.kind.as_deref() == Some("serverShutdown")
-            || frame
-                .event
-                .and_then(|e| e.kind)
-                .as_deref()
-                == Some("serverShutdown");
+            || frame.event.and_then(|e| e.kind).as_deref() == Some("serverShutdown");
         if is_shutdown {
             bail_lost!("Binance spot SBE serverShutdown received; reconnecting");
         }
@@ -1931,10 +1926,16 @@ mod tests {
         let diff = |second: i64, fast: bool, pu: i64, u: i64, bids: &[(f64, f64)]| {
             let changes = bids
                 .iter()
-                .map(|&(price, size)| LevelChange { side: Side::Buy, price, size })
+                .map(|&(price, size)| LevelChange {
+                    side: Side::Buy,
+                    price,
+                    size,
+                })
                 .collect();
-            let mut event =
-                event_at(segment + second * SECOND, BinancePayload::L2Update { changes });
+            let mut event = event_at(
+                segment + second * SECOND,
+                BinancePayload::L2Update { changes },
+            );
             event.source_sequence = Some(u);
             event.previous_final_update_id = Some(pu);
             event.fast_depth = fast;

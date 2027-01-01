@@ -27,9 +27,9 @@
 //! than the market's tolerance.
 
 use super::contracts::{BuilderCode, Deployment, Market, TradingAccount};
-use monte_core::Side;
 use crate::sui::exec::ptb::nested;
 use crate::sui::exec::{Address, Argument, MoveTarget, Ptb, PtbError, SharedObject, TypeTag};
+use monte_core::Side;
 
 /// The Sui clock, a shared object at a fixed address.
 const CLOCK: SharedObject = SharedObject {
@@ -253,11 +253,15 @@ pub fn set_position_initial_margin_ratio(
 /// `set_position_initial_margin_ratio`.
 pub fn leverage_to_margin_ratio_u256(leverage: f64) -> Result<[u8; 32], String> {
     if !leverage.is_finite() || leverage <= 0.0 {
-        return Err(format!("leverage must be finite and positive, got {leverage}"));
+        return Err(format!(
+            "leverage must be finite and positive, got {leverage}"
+        ));
     }
     let ratio = (1e18_f64 / leverage).round();
     if !ratio.is_finite() || ratio < 1.0 || ratio > u128::MAX as f64 {
-        return Err(format!("leverage {leverage} produces out-of-range margin ratio"));
+        return Err(format!(
+            "leverage {leverage} produces out-of-range margin ratio"
+        ));
     }
     let mut bytes = [0u8; 32];
     bytes[..16].copy_from_slice(&(ratio as u128).to_le_bytes());
@@ -275,7 +279,8 @@ pub fn place_orders(
     orders: &[LimitOrder],
     end: SessionEnd,
 ) -> Result<Vec<u16>, PtbError> {
-    let session_orders: Vec<SessionOrder> = orders.iter().copied().map(SessionOrder::Limit).collect();
+    let session_orders: Vec<SessionOrder> =
+        orders.iter().copied().map(SessionOrder::Limit).collect();
     place_session_orders(ptb, deployment, market, account, &session_orders, end, None)
 }
 

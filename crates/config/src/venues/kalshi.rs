@@ -109,10 +109,7 @@ impl KalshiVenueConfig {
     }
 }
 
-pub(crate) fn validate_kalshi_venue(
-    venue: &KalshiVenueConfig,
-    errors: &mut Vec<ValidationError>,
-) {
+pub(crate) fn validate_kalshi_venue(venue: &KalshiVenueConfig, errors: &mut Vec<ValidationError>) {
     validate_venue_instrument(venue.instrument.as_ref(), "KALSHI.", "Kalshi", errors);
     if let Some(instrument) = venue.instrument.as_ref() {
         let is_perp_id = instrument.as_str().starts_with("KALSHI.PERP.");
@@ -208,7 +205,10 @@ pub(crate) fn validate_kalshi_venue(
         if let Some(s) = val
             && s.trim().is_empty()
         {
-            errors.push(ValidationError::new(field, "must not be blank when provided"));
+            errors.push(ValidationError::new(
+                field,
+                "must not be blank when provided",
+            ));
         }
     }
     crate::validation::validate_env_names(

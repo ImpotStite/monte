@@ -398,7 +398,10 @@ impl<'a> Reader<'a> {
         let first = *self.bytes.get(self.at)?;
         if first == b'0' {
             self.at += 1;
-            if self.peek().is_some_and(|b| b.is_ascii_digit() || b == b'.' || b == b'e' || b == b'E') {
+            if self
+                .peek()
+                .is_some_and(|b| b.is_ascii_digit() || b == b'.' || b == b'e' || b == b'E')
+            {
                 return None;
             }
             return Some(0);
@@ -414,7 +417,10 @@ impl<'a> Reader<'a> {
             value = value.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
             self.at += 1;
         }
-        if self.peek().is_some_and(|b| b == b'.' || b == b'e' || b == b'E') {
+        if self
+            .peek()
+            .is_some_and(|b| b == b'.' || b == b'e' || b == b'E')
+        {
             return None;
         }
         Some(value)

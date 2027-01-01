@@ -513,10 +513,9 @@ impl QfexOrderTracker {
         // 1. Exchange-initiated soft-liquidation reduce-only conversion:
         //    preserves order_id and price/time priority; update local reduce_only.
         if let Some(reduce_only) = resp.reduce_only_conversion() {
-            if let Some(internal_id) = self.resolve_order_id(
-                resp.order_id.as_deref(),
-                resp.client_order_id.as_deref(),
-            ) && let Some(order) = self.orders.get_mut(&internal_id)
+            if let Some(internal_id) =
+                self.resolve_order_id(resp.order_id.as_deref(), resp.client_order_id.as_deref())
+                && let Some(order) = self.orders.get_mut(&internal_id)
             {
                 order.reduce_only = reduce_only;
             }
@@ -770,7 +769,6 @@ impl QfexOrderTracker {
             }
         }
     }
-
 
     pub(super) fn resolve_order_id(
         &self,

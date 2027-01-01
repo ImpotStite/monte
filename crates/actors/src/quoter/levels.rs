@@ -260,7 +260,11 @@ impl Quoter {
         let (cancel_outward_edge_bps, cancel_inward_edge_bps) = band;
         if resting_edge_bps < cancel_outward_edge_bps
             || (resting_edge_bps > cancel_inward_edge_bps
-                && improves_quote(side, inner.price, grid_index_to_price(submit_index, spacing)))
+                && improves_quote(
+                    side,
+                    inner.price,
+                    grid_index_to_price(submit_index, spacing),
+                ))
         {
             None
         } else {

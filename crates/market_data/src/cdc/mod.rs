@@ -22,11 +22,11 @@ use crate::live_publish::{
 };
 use crate::local_book::{PrevSequenceCheck, SequencedLocalBook};
 use crate::recorded_instruments::RECORDED_INSTRUMENTS_ENV;
-use crate::recorder_output;
 use crate::recorder_common::{
     IMAGE_TICK, ShutdownSignal, next_image_ns, now_timestamp_ns, optional_long_value,
     periodic_images_enabled,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{ReadyFrames, connect_websocket};
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use anyhow::{Context, Result, bail};
@@ -459,11 +459,7 @@ impl App {
         )
     }
 
-    fn handle_book_delta(
-        &mut self,
-        delta: BookDeltaMsg,
-        received_timestamp_ns: i64,
-    ) -> Result<()> {
+    fn handle_book_delta(&mut self, delta: BookDeltaMsg, received_timestamp_ns: i64) -> Result<()> {
         let Some(market) = self.markets.get_mut(&delta.instrument_name) else {
             return Ok(());
         };
@@ -577,8 +573,7 @@ impl App {
 
     fn write_due_images(&mut self, now_ns: i64) -> Result<()> {
         for market in self.markets.values_mut() {
-            if !market.book.is_synced()
-                || market.next_image_ns.is_none_or(|due_ns| now_ns < due_ns)
+            if !market.book.is_synced() || market.next_image_ns.is_none_or(|due_ns| now_ns < due_ns)
             {
                 continue;
             }

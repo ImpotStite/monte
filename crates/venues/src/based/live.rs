@@ -123,7 +123,12 @@ fn start(
     output: WorkerOutput,
 ) -> Result<(MarketDefinition, Session), String> {
     let signer = BasedSigner::new(config.api_key, config.api_secret)?;
-    let rest = Rest::new(&config.rest_url, config.category, config.symbol.clone(), signer)?;
+    let rest = Rest::new(
+        &config.rest_url,
+        config.category,
+        config.symbol.clone(),
+        signer,
+    )?;
 
     runtime.block_on(rest.sync_server_time())?;
     let definition = runtime.block_on(rest.fetch_definition())?;
@@ -217,10 +222,7 @@ fn start(
     ))
 }
 
-async fn open_user_stream(
-    user_stream_url: &str,
-    rest: &Rest,
-) -> Result<(Socket, String), String> {
+async fn open_user_stream(user_stream_url: &str, rest: &Rest) -> Result<(Socket, String), String> {
     let listen_key = rest.create_listen_key().await?;
     let url = format!("{}/{}", user_stream_url.trim_end_matches('/'), listen_key);
     let ws = connect(&url).await?;
@@ -426,8 +428,7 @@ impl Session {
         for deferred in self.orders.drain_deferred_cancels() {
             let rest = self.rest.clone();
             self.inflight_rest.spawn(async move {
-                let (send_start_ts, result) =
-                    rest.cancel_order(&deferred.params).await;
+                let (send_start_ts, result) = rest.cancel_order(&deferred.params).await;
                 RestTaskDone::Cancel {
                     internal_order_id: deferred.internal_order_id,
                     send_start_ts,
@@ -447,8 +448,7 @@ impl Session {
                         self.untimed.take_id(id, now_ns);
                         let rest = self.rest.clone();
                         self.inflight_rest.spawn(async move {
-                            let (send_start_ts, result) =
-                                rest.place_order(&prepared.params).await;
+                            let (send_start_ts, result) = rest.place_order(&prepared.params).await;
                             RestTaskDone::Submit {
                                 internal_order_id: prepared.internal_order_id,
                                 send_start_ts,
@@ -469,8 +469,7 @@ impl Session {
                         self.untimed.take_id(id, now_ns);
                         let rest = self.rest.clone();
                         self.inflight_rest.spawn(async move {
-                            let (send_start_ts, result) =
-                                rest.cancel_order(&prepared.params).await;
+                            let (send_start_ts, result) = rest.cancel_order(&prepared.params).await;
                             RestTaskDone::Cancel {
                                 internal_order_id: prepared.internal_order_id,
                                 send_start_ts,
@@ -491,8 +490,7 @@ impl Session {
                         self.untimed.take_id(child_id, now_ns);
                         let rest = self.rest.clone();
                         self.inflight_rest.spawn(async move {
-                            let (send_start_ts, result) =
-                                rest.modify_order(&prepared.params).await;
+                            let (send_start_ts, result) = rest.modify_order(&prepared.params).await;
                             RestTaskDone::Modify {
                                 parent_id: prepared.parent_id,
                                 child_id: prepared.child_id,
@@ -521,8 +519,7 @@ impl Session {
                 }
                 let rest = self.rest.clone();
                 self.inflight_rest.spawn(async move {
-                    let (send_start_ts, result) =
-                        rest.cancel_all_open_orders_timed().await;
+                    let (send_start_ts, result) = rest.cancel_all_open_orders_timed().await;
                     RestTaskDone::CancelAll {
                         internal_order_ids: covered,
                         send_start_ts,
@@ -542,12 +539,8 @@ impl Session {
                 send_start_ts,
                 result,
             } => {
-                self.untimed.sent(
-                    &self.output,
-                    [&internal_order_id],
-                    send_start_ts,
-                    None,
-                );
+                self.untimed
+                    .sent(&self.output, [&internal_order_id], send_start_ts, None);
                 let events = self
                     .orders
                     .on_submit_reply(&internal_order_id, result, now_ns)
@@ -560,12 +553,8 @@ impl Session {
                 send_start_ts,
                 result,
             } => {
-                self.untimed.sent(
-                    &self.output,
-                    [&internal_order_id],
-                    send_start_ts,
-                    None,
-                );
+                self.untimed
+                    .sent(&self.output, [&internal_order_id], send_start_ts, None);
                 let events = self
                     .orders
                     .on_cancel_reply(&internal_order_id, result, now_ns)
@@ -593,12 +582,8 @@ impl Session {
                 send_start_ts,
                 result,
             } => {
-                self.untimed.sent(
-                    &self.output,
-                    internal_order_ids.iter(),
-                    send_start_ts,
-                    None,
-                );
+                self.untimed
+                    .sent(&self.output, internal_order_ids.iter(), send_start_ts, None);
                 let events = self
                     .orders
                     .on_cancel_all_reply(&internal_order_ids, result, now_ns)
@@ -698,7 +683,9 @@ impl Session {
             self.rest
                 .countdown_cancel_all(DEAD_MAN_HORIZON_MS)
                 .await
-                .map_err(|e| disconnected(format!("Based pre-rotation dead-man refresh failed: {e}")))?;
+                .map_err(|e| {
+                    disconnected(format!("Based pre-rotation dead-man refresh failed: {e}"))
+                })?;
         }
         if let Err(error) = self.rest.sync_server_time().await {
             eprintln!("Based rotate_user_stream sync_server_time failed: {error}");
@@ -710,7 +697,9 @@ impl Session {
             self.rest
                 .countdown_cancel_all(DEAD_MAN_HORIZON_MS)
                 .await
-                .map_err(|e| disconnected(format!("Based post-rotation dead-man refresh failed: {e}")))?;
+                .map_err(|e| {
+                    disconnected(format!("Based post-rotation dead-man refresh failed: {e}"))
+                })?;
             dead_man_tick.reset();
         }
         let old_ws = std::mem::replace(&mut self.user_stream, new_ws);

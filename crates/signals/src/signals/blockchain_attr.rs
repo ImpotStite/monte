@@ -18,8 +18,8 @@ use monte_core::{InstrumentId, SignalId};
 use monte_feed::{Feed, FeedBookUpdate, FeedMultiLevelBookUpdate};
 
 use crate::{
-    BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue, ValueType, required_id,
-    required_string_param,
+    BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue, ValueType,
+    required_id, required_string_param,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

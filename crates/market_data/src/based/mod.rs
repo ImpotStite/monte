@@ -18,11 +18,11 @@ use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
 };
 use crate::recorded_instruments::RECORDED_INSTRUMENTS_ENV;
-use crate::recorder_output;
 use crate::recorder_common::{
     ShutdownSignal, WsStr, normalize_symbol, now_timestamp_ns, optional_long_value, optional_value,
     parse_decimal_f64, periodic_images_enabled, timestamp_ms_to_ns,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{
     DEFAULT_SILENCE_LIMIT, connect_websocket, drain_ready_frames, skip_interval,
 };
@@ -68,8 +68,8 @@ mod diff_book;
 #[cfg(test)]
 mod recorder_tests;
 
-use config::{BookStream, Config, MarketConfig, market_streams};
 use crate::binance::depth_snapshot::{SnapshotFetcher, SnapshotResult};
+use config::{BookStream, Config, MarketConfig, market_streams};
 use diff_book::DiffBook;
 
 pub async fn run_from_env() -> Result<()> {

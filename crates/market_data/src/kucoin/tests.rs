@@ -5,9 +5,7 @@ use crate::sequenced_obu::{CategoryApp, MarketConfig, ObuConfig};
 use apache_avro::{Reader, Schema, types::Value};
 use futures_util::{SinkExt, StreamExt, future::try_join_all};
 use monte_core::{InstrumentId, Side};
-use monte_engine::{
-    MarketDataUpdate, MarketDataUpdatePayload, PublicTradeUpdate, SnapshotUpdate,
-};
+use monte_engine::{MarketDataUpdate, MarketDataUpdatePayload, PublicTradeUpdate, SnapshotUpdate};
 use monte_venues::kucoin::{Category, MarketDefinition};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -116,12 +114,16 @@ async fn records_spot_and_perp_binary_frames_and_replays_with_scaling() {
         let sub2 = ws.next().await.unwrap().unwrap();
         assert!(sub1.to_text().unwrap().contains("\"obu\""));
         assert!(sub2.to_text().unwrap().contains("\"trade\""));
-        ws.send(Message::Binary(br#"{"id":"1","result":true}"#.to_vec().into()))
-            .await
-            .unwrap();
-        ws.send(Message::Binary(br#"{"id":"2","result":true}"#.to_vec().into()))
-            .await
-            .unwrap();
+        ws.send(Message::Binary(
+            br#"{"id":"1","result":true}"#.to_vec().into(),
+        ))
+        .await
+        .unwrap();
+        ws.send(Message::Binary(
+            br#"{"id":"2","result":true}"#.to_vec().into(),
+        ))
+        .await
+        .unwrap();
 
         let snap = json!({
             "T": "obu.SPOT",
@@ -361,7 +363,10 @@ async fn records_spot_and_perp_binary_frames_and_replays_with_scaling() {
     assert!(!spot_packets.is_empty());
     let spot_updates: Vec<&MarketDataUpdate> =
         spot_packets.iter().flat_map(|p| p.updates()).collect();
-    assert!(spot_updates.len() >= 3, "expected snapshot, delta, and trade");
+    assert!(
+        spot_updates.len() >= 3,
+        "expected snapshot, delta, and trade"
+    );
     assert_eq!(
         spot_updates[0].header.venue_timestamp_ns,
         Some((now_ns + 1_000_000) as u64)
@@ -475,7 +480,9 @@ async fn resubscribes_on_sequence_gap_and_exits_after_three_consecutive_gaps() {
                     "a": [["50001.0", "1.0"]]
                 }
             });
-            ws.send(Message::Text(snap.to_string().into())).await.unwrap();
+            ws.send(Message::Text(snap.to_string().into()))
+                .await
+                .unwrap();
 
             // Gap: O = base + 5 > base + 1
             let gapped = json!({
@@ -492,7 +499,9 @@ async fn resubscribes_on_sequence_gap_and_exits_after_three_consecutive_gaps() {
                     "a": []
                 }
             });
-            ws.send(Message::Text(gapped.to_string().into())).await.unwrap();
+            ws.send(Message::Text(gapped.to_string().into()))
+                .await
+                .unwrap();
 
             if round < 2 {
                 // Recorder should send UNSUBSCRIBE then SUBSCRIBE on obu
@@ -550,7 +559,10 @@ async fn resubscribes_on_sequence_gap_and_exits_after_three_consecutive_gaps() {
             _ => false,
         })
         .count();
-    assert_eq!(empty_snapshots, 2, "expected 2 empty-snapshot unseed markers");
+    assert_eq!(
+        empty_snapshots, 2,
+        "expected 2 empty-snapshot unseed markers"
+    );
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -943,15 +955,24 @@ async fn arbitrates_depth1_bbo_over_increment_10ms() {
     match &updates[1].payload {
         MarketDataUpdatePayload::Level(monte_engine::LevelUpdate::MultiLevelBookUpdate(batch)) => {
             assert_eq!(batch.updates.len(), 3);
-            assert!(batch.updates.iter().any(|u| {
-                u.side == Side::Buy && u.price == 50000.0 && u.qty_after == 0.0
-            }));
-            assert!(batch.updates.iter().any(|u| {
-                u.side == Side::Buy && u.price == 49999.0 && u.qty_after == 1.25
-            }));
-            assert!(batch.updates.iter().any(|u| {
-                u.side == Side::Sell && u.price == 50001.0 && u.qty_after == 1.5
-            }));
+            assert!(
+                batch
+                    .updates
+                    .iter()
+                    .any(|u| { u.side == Side::Buy && u.price == 50000.0 && u.qty_after == 0.0 })
+            );
+            assert!(
+                batch
+                    .updates
+                    .iter()
+                    .any(|u| { u.side == Side::Buy && u.price == 49999.0 && u.qty_after == 1.25 })
+            );
+            assert!(
+                batch
+                    .updates
+                    .iter()
+                    .any(|u| { u.side == Side::Sell && u.price == 50001.0 && u.qty_after == 1.5 })
+            );
         }
         other => panic!("expected depth=1 L2Update, got {other:?}"),
     }
@@ -961,7 +982,10 @@ async fn arbitrates_depth1_bbo_over_increment_10ms() {
 
 #[test]
 fn fast_obu_depth_env_supports_none_and_rejects_invalid() {
-    assert_eq!(config::parse_fast_obu_depth("1").unwrap(), Some("1".to_string()));
+    assert_eq!(
+        config::parse_fast_obu_depth("1").unwrap(),
+        Some("1".to_string())
+    );
     assert_eq!(config::parse_fast_obu_depth("none").unwrap(), None);
     assert_eq!(config::parse_fast_obu_depth("OFF").unwrap(), None);
     assert_eq!(config::parse_fast_obu_depth("").unwrap(), None);

@@ -138,7 +138,11 @@ impl LatencyTrace {
         }
         let before = curve[next - 1];
         let Some(after) = curve.get(next) else {
-            return Some(departed.saturating_add(before.latency_ns).max(before.arrived));
+            return Some(
+                departed
+                    .saturating_add(before.latency_ns)
+                    .max(before.arrived),
+            );
         };
         // `before` is the last knot at or before `departed`, so the gap to
         // the next one is never zero. The product can exceed 64 bits.
@@ -157,10 +161,13 @@ mod tests {
 
     fn trace(leg: LatencyLeg, samples: &[(Timestamp, Timestamp)]) -> LatencyTrace {
         LatencyTrace::default()
-            .with_leg(leg, samples.iter().map(|&(departed, latency_ns)| LatencySample {
-                departed,
-                latency_ns,
-            }))
+            .with_leg(
+                leg,
+                samples.iter().map(|&(departed, latency_ns)| LatencySample {
+                    departed,
+                    latency_ns,
+                }),
+            )
             .unwrap()
     }
 
@@ -178,7 +185,10 @@ mod tests {
     #[test]
     fn a_message_never_overtakes_an_earlier_one_when_latency_drops() {
         // Sent 10 ns after a 100 ns spike, at a recorded 5 ns.
-        let trace = trace(LatencyLeg::Response, &[(0, 5), (50, 100), (60, 5), (300, 5)]);
+        let trace = trace(
+            LatencyLeg::Response,
+            &[(0, 5), (50, 100), (60, 5), (300, 5)],
+        );
         let arrival = |at| trace.arrival(LatencyLeg::Response, at).unwrap();
         assert_eq!((arrival(50), arrival(60)), (150, 150));
         assert!((0..400).all(|at| arrival(at) <= arrival(at + 1) && arrival(at) >= at));
@@ -217,7 +227,10 @@ mod tests {
     fn wide_gaps_do_not_overflow() {
         let end = Timestamp::MAX / 2;
         let trace = trace(LatencyLeg::Cancel, &[(0, 0), (end, end)]);
-        assert_eq!(trace.arrival(LatencyLeg::Cancel, end / 2), Some(end / 2 * 2));
+        assert_eq!(
+            trace.arrival(LatencyLeg::Cancel, end / 2),
+            Some(end / 2 * 2)
+        );
     }
 
     #[test]
@@ -229,7 +242,11 @@ mod tests {
         let error = LatencyTrace::default()
             .with_leg(LatencyLeg::Cancel, unsorted)
             .unwrap_err();
-        assert!(error.to_string().contains("latency_model.cancel must be sorted by time; sample 1"));
+        assert!(
+            error
+                .to_string()
+                .contains("latency_model.cancel must be sorted by time; sample 1")
+        );
 
         let trace = trace(LatencyLeg::Cancel, &[(10, 1), (50, 1)]);
         assert_eq!(trace.span(LatencyLeg::Cancel), Some((10, 50)));

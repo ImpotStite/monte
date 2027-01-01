@@ -163,7 +163,10 @@ impl CycleSink<'_> {
     }
 
     fn keep(&mut self, feed: &Feed, cycle: impl FnOnce() -> MarketDataEngineCycle) {
-        let Self::Cycles { cycles, observe, .. } = self else {
+        let Self::Cycles {
+            cycles, observe, ..
+        } = self
+        else {
             unreachable!("notifications keep no cycle");
         };
         if let Some(observe) = observe {
@@ -356,7 +359,11 @@ impl MarketDataEngineProfile {
         write_counter_line(&mut output, "feed_mutate", &self.feed_mutate);
         write_counter_line(&mut output, "signal_graph_book", &self.signal_graph_book);
         write_counter_line(&mut output, "signal_graph_trade", &self.signal_graph_trade);
-        write_counter_line(&mut output, "signal_graph_scalar", &self.signal_graph_scalar);
+        write_counter_line(
+            &mut output,
+            "signal_graph_scalar",
+            &self.signal_graph_scalar,
+        );
         write_counter_line(
             &mut output,
             "signal_graph_market_data",
@@ -2267,10 +2274,7 @@ mod aggregate_books_for_tests {
                     "KALSHI.KXTEST",
                     PublicTradeUpdate::KalshiBlock(trade(price)),
                 ),
-                (
-                    "KUCOIN.BTCUSDTP",
-                    PublicTradeUpdate::Rpi(trade(price)),
-                ),
+                ("KUCOIN.BTCUSDTP", PublicTradeUpdate::Rpi(trade(price))),
             ] {
                 for print_first in [true, false] {
                     let mut engine = activity_engine(instrument);
@@ -3150,10 +3154,8 @@ mod market_data_update_dispatch_tests {
         let graph = SignalGraph::from_configs(&configs, &registry).expect("graph");
         let mut engine = MarketDataEngine::new(graph, [inst.clone()]);
 
-        let update = MarketDataUpdate::trade_update(
-            inst,
-            TradeUpdate::new(1_000, Side::Buy, 0.01, 5.0),
-        );
+        let update =
+            MarketDataUpdate::trade_update(inst, TradeUpdate::new(1_000, Side::Buy, 0.01, 5.0));
         let cycles = engine.on_packet(MarketDataPacket::new(vec![update]));
 
         // 1. RawA runs before RawB (topological order), and RawB sees RawA's updated value (5 + 5 = 10).
@@ -3173,12 +3175,13 @@ mod market_data_update_dispatch_tests {
         // Verify on_packet vs on_packet_signal_notifications parity.
         let graph2 = SignalGraph::from_configs(&configs, &registry).expect("graph");
         let mut direct_engine = MarketDataEngine::new(graph2, [InstrumentId::from(INST)]);
-        let direct_notifs = direct_engine.on_packet_signal_notifications(MarketDataPacket::new(
-            vec![MarketDataUpdate::trade_update(
-                InstrumentId::from(INST),
-                TradeUpdate::new(1_000, Side::Buy, 0.01, 5.0),
-            )],
-        ));
+        let direct_notifs =
+            direct_engine.on_packet_signal_notifications(MarketDataPacket::new(vec![
+                MarketDataUpdate::trade_update(
+                    InstrumentId::from(INST),
+                    TradeUpdate::new(1_000, Side::Buy, 0.01, 5.0),
+                ),
+            ]));
         let direct_ids: Vec<&str> = direct_notifs.iter().map(|n| n.id.as_str()).collect();
         assert_eq!(direct_ids, notif_ids);
     }

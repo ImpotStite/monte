@@ -12,8 +12,8 @@
 //! as Kraken's guide specifies, rather than a value formatted back.
 
 use crate::level_events::{Level, LevelChange};
-use monte_core::Side;
 use anyhow::{Context, Result, bail};
+use monte_core::Side;
 use std::collections::BTreeMap;
 
 /// Levels a side the checksum covers.
@@ -497,27 +497,22 @@ mod tests {
     #[test]
     fn is_non_crossed_update_guards_against_crossed_diffs() {
         let mut book = Book::new(usdc(), 10);
-        book.reset(&[
-            level(Side::Buy, 9996, 5),
-            level(Side::Sell, 9998, 5),
-        ]);
+        book.reset(&[level(Side::Buy, 9996, 5), level(Side::Sell, 9998, 5)]);
         let parsed = |side, price, qty| ParsedLevel { side, price, qty };
 
         // Strictly inside/behind the spread -> safe to publish before CRC32.
-        assert!(book.is_non_crossed_update(&[
-            parsed(Side::Buy, 9997, 2),
-            parsed(Side::Sell, 9999, 3),
-        ]));
+        assert!(
+            book.is_non_crossed_update(&[parsed(Side::Buy, 9997, 2), parsed(Side::Sell, 9999, 3),])
+        );
         // Removals (qty == 0) never cross.
-        assert!(book.is_non_crossed_update(&[
-            parsed(Side::Buy, 9998, 0),
-            parsed(Side::Sell, 9996, 0),
-        ]));
+        assert!(
+            book.is_non_crossed_update(&[parsed(Side::Buy, 9998, 0), parsed(Side::Sell, 9996, 0),])
+        );
         // Self-crossed within diff -> must fall back to verified path.
-        assert!(!book.is_non_crossed_update(&[
-            parsed(Side::Buy, 9997, 1),
-            parsed(Side::Sell, 9997, 1),
-        ]));
+        assert!(
+            !book
+                .is_non_crossed_update(&[parsed(Side::Buy, 9997, 1), parsed(Side::Sell, 9997, 1),])
+        );
         // Bid touching or crossing cached best ask -> must fall back.
         assert!(!book.is_non_crossed_update(&[parsed(Side::Buy, 9998, 1)]));
         assert!(!book.is_non_crossed_update(&[parsed(Side::Buy, 9999, 1)]));

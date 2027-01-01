@@ -94,8 +94,12 @@ pub fn resolve(
         &parse_contract_address(pool_address)
             .map_err(|error| format!("SLIPSTREAM pool address {pool_address:?}: {error}"))?,
     );
-    let chain_factory = parse_contract_address(&chain.factory)
-        .map_err(|error| format!("SLIPSTREAM pool {pool} factory {:?}: {error}", chain.factory))?;
+    let chain_factory = parse_contract_address(&chain.factory).map_err(|error| {
+        format!(
+            "SLIPSTREAM pool {pool} factory {:?}: {error}",
+            chain.factory
+        )
+    })?;
     if chain_factory != parsed_factory {
         return Err(format!(
             "SLIPSTREAM pool {pool} was deployed by {}, not factory {factory_hex}",
@@ -130,8 +134,12 @@ pub fn resolve(
             chain.fee, chain.unstaked_fee, chain.tick_spacing
         ));
     }
-    let suffix = u32::try_from(chain.tick_spacing)
-        .map_err(|_| format!("SLIPSTREAM pool {pool} invalid tick spacing {}", chain.tick_spacing))?;
+    let suffix = u32::try_from(chain.tick_spacing).map_err(|_| {
+        format!(
+            "SLIPSTREAM pool {pool} invalid tick spacing {}",
+            chain.tick_spacing
+        )
+    })?;
     let name = orient_pair(VENUE, chain_id, &chain.token0, &chain.token1, suffix)?;
     Ok(MarketDefinition {
         schema_version: DEFINITION_SCHEMA_VERSION,

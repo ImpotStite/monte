@@ -10,9 +10,9 @@ use crate::onchain::{
     BlockOutput, BlockRef, DatasetSpec, Datasets, HeldMarkets, MarketKey, OnchainVenue, Seed,
     SeedTarget,
 };
+use apache_avro::types::Value as AvroValue;
 use monte_core::{InstrumentId, Timestamp};
 use monte_engine::MarketDataUpdate;
-use apache_avro::types::Value as AvroValue;
 use serde_json::Value as JsonValue;
 use std::path::Path;
 
@@ -161,11 +161,7 @@ impl OnchainVenue for KuruVenue {
     /// Kuru has no on-chain book to walk, so the archive is the authority:
     /// each market's newest snapshot at or before the target, with the engine
     /// re-recording the blocks after it.
-    async fn seed(
-        &self,
-        root: &Path,
-        target: SeedTarget<'_>,
-    ) -> Result<Option<Seed<KuruState>>> {
+    async fn seed(&self, root: &Path, target: SeedTarget<'_>) -> Result<Option<Seed<KuruState>>> {
         let target_ns = match target {
             SeedTarget::At(at) => at.timestamp_ns,
             SeedTarget::ResumeOr(_) => i64::MAX,

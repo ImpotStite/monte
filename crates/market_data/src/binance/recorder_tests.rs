@@ -4,7 +4,7 @@
 use super::*;
 use crate::recorder_websocket::RECONNECT_LIMIT_ENV;
 use crate::test_env::{
-    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, frames, reconnect_books, pinging_socket,
+    Hangup, Pace, assert_gave_up, assert_idle_unhealthy, frames, pinging_socket, reconnect_books,
     reconnecting_socket, replay_recent, replayed_best_bid, run_until_done, scripted_socket,
     segment_definition, segment_files, serve_json, silent_socket, whole_books, with_recorder_env,
     write_recorded_instruments,
@@ -119,11 +119,13 @@ fn a_close_frame_on_one_category_ends_the_recorder() {
         &[("spot", "BTCUSDT"), ("perp", "BTCUSDT")],
         (&spot.url, &usdm.url),
         None,
-        |_| crate::test_env::assert_recorder_stops(
-            &runtime,
-            run_from_env,
-            "Binance spot websocket closed by the venue",
-        ),
+        |_| {
+            crate::test_env::assert_recorder_stops(
+                &runtime,
+                run_from_env,
+                "Binance spot websocket closed by the venue",
+            )
+        },
     );
 }
 
@@ -385,11 +387,13 @@ fn a_silent_connection_ends_the_recorder() {
         &[("perp", "BTCUSDT")],
         ("ws://unused", &usdm.url),
         Some("perp"),
-        |_| crate::test_env::assert_recorder_stops(
-            &runtime,
-            run_from_env,
-            "Binance usdm websocket silent for",
-        ),
+        |_| {
+            crate::test_env::assert_recorder_stops(
+                &runtime,
+                run_from_env,
+                "Binance usdm websocket silent for",
+            )
+        },
     );
 }
 
@@ -525,11 +529,13 @@ fn a_connection_that_only_pings_ends_the_recorder() {
         &[("perp", "BTCUSDT")],
         ("ws://unused", &usdm.url),
         Some("perp"),
-        |_| crate::test_env::assert_recorder_stops(
-            &runtime,
-            run_from_env,
-            "Binance usdm websocket sent no data for",
-        ),
+        |_| {
+            crate::test_env::assert_recorder_stops(
+                &runtime,
+                run_from_env,
+                "Binance usdm websocket sent no data for",
+            )
+        },
     );
 }
 
@@ -623,8 +629,14 @@ fn stream_urls_include_book_ticker_fast_depth_and_spot_sbe_when_configured() {
             ("BINANCE_API_KEY", None),
         ],
         |_| {
-            let err = runtime.block_on(Config::from_env()).err().expect("missing key");
-            assert!(format!("{err:#}").contains("BINANCE_SBE_API_KEY"), "{err:#}");
+            let err = runtime
+                .block_on(Config::from_env())
+                .err()
+                .expect("missing key");
+            assert!(
+                format!("{err:#}").contains("BINANCE_SBE_API_KEY"),
+                "{err:#}"
+            );
         },
     );
 
@@ -649,7 +661,10 @@ fn stream_urls_include_book_ticker_fast_depth_and_spot_sbe_when_configured() {
         |_| {
             let config = runtime.block_on(Config::from_env()).unwrap();
             assert!(!config.uses_sbe(BinanceCategory::Usdm));
-            assert!(config.book_ticker, "empty bool env falls back to default true");
+            assert!(
+                config.book_ticker,
+                "empty bool env falls back to default true"
+            );
             let sym = "BTCUSDT".to_string();
             let usdm_url = config.ws_url_for(BinanceCategory::Usdm, [&sym]).unwrap();
             assert_eq!(
@@ -791,12 +806,18 @@ fn usdm_book_ticker_and_fast_depth_arbitrate_and_survive_fast_gap() {
                         let bids: Vec<_> = snap
                             .bids
                             .iter()
-                            .map(|l| Level { price: l.price, size: l.quantity() })
+                            .map(|l| Level {
+                                price: l.price,
+                                size: l.quantity(),
+                            })
                             .collect();
                         let asks: Vec<_> = snap
                             .asks
                             .iter()
-                            .map(|l| Level { price: l.price, size: l.quantity() })
+                            .map(|l| Level {
+                                price: l.price,
+                                size: l.quantity(),
+                            })
                             .collect();
                         book.reset(&bids, &asks);
                     }
@@ -833,7 +854,10 @@ fn usdm_book_ticker_and_fast_depth_arbitrate_and_survive_fast_gap() {
                 saw_fast_depth_price,
                 "expected @depth@0ms fast diff 100.5 -> 2.0 to reach replay"
             );
-            assert!(saw_bbo_price, "expected @bookTicker BBO 100.6 to reach replay");
+            assert!(
+                saw_bbo_price,
+                "expected @bookTicker BBO 100.6 to reach replay"
+            );
             assert_eq!(book.best_bid(), Some(100.6));
             assert_eq!(book.size_at(Side::Buy, 99.0), 10.0);
         },
@@ -882,8 +906,14 @@ fn a_fast_depth_frame_overlapping_the_canonical_diff_is_applied() {
                     last_update_id: 100,
                     event_time_ms: None,
                     transaction_time_ms: None,
-                    bids: vec![Level { price: 100.0, size: 5.0 }],
-                    asks: vec![Level { price: 101.0, size: 6.0 }],
+                    bids: vec![Level {
+                        price: 100.0,
+                        size: 5.0,
+                    }],
+                    asks: vec![Level {
+                        price: 101.0,
+                        size: 6.0,
+                    }],
                 }),
             })
             .unwrap();
@@ -923,18 +953,30 @@ fn a_trade_the_book_ticker_already_showed_leaves_the_book_alone() {
             let received = now_timestamp_ns().unwrap();
             let ms = received / 1_000_000;
             for (delay_ms, stream, data) in [
-                (0, "depth20@100ms", json!({
-                    "e": "depthUpdate", "E": ms, "T": ms, "s": "BTCUSDT", "U": 10, "u": 11,
-                    "pu": 9, "b": [["100", "5"], ["99", "4"]], "a": [["101", "6"]]
-                })),
-                (10, "bookTicker", json!({
-                    "e": "bookTicker", "u": 12, "E": ms + 5, "T": ms + 5, "s": "BTCUSDT",
-                    "b": "100", "B": "3", "a": "101", "A": "6"
-                })),
-                (11, "trade", json!({
-                    "e": "trade", "E": ms + 5, "T": ms + 5, "s": "BTCUSDT", "t": 42,
-                    "p": "100", "q": "2", "m": true, "X": "MARKET"
-                })),
+                (
+                    0,
+                    "depth20@100ms",
+                    json!({
+                        "e": "depthUpdate", "E": ms, "T": ms, "s": "BTCUSDT", "U": 10, "u": 11,
+                        "pu": 9, "b": [["100", "5"], ["99", "4"]], "a": [["101", "6"]]
+                    }),
+                ),
+                (
+                    10,
+                    "bookTicker",
+                    json!({
+                        "e": "bookTicker", "u": 12, "E": ms + 5, "T": ms + 5, "s": "BTCUSDT",
+                        "b": "100", "B": "3", "a": "101", "A": "6"
+                    }),
+                ),
+                (
+                    11,
+                    "trade",
+                    json!({
+                        "e": "trade", "E": ms + 5, "T": ms + 5, "s": "BTCUSDT", "t": 42,
+                        "p": "100", "q": "2", "m": true, "X": "MARKET"
+                    }),
+                ),
             ] {
                 let message = json!({"stream": format!("btcusdt@{stream}"), "data": data});
                 app.handle_text(&message.to_string(), received + delay_ms * 1_000_000)
@@ -1074,12 +1116,18 @@ fn spot_sbe_binary_streams_authenticate_record_and_replay() {
                         let bids: Vec<_> = snap
                             .bids
                             .iter()
-                            .map(|l| Level { price: l.price, size: l.quantity() })
+                            .map(|l| Level {
+                                price: l.price,
+                                size: l.quantity(),
+                            })
                             .collect();
                         let asks: Vec<_> = snap
                             .asks
                             .iter()
-                            .map(|l| Level { price: l.price, size: l.quantity() })
+                            .map(|l| Level {
+                                price: l.price,
+                                size: l.quantity(),
+                            })
                             .collect();
                         book.reset(&bids, &asks);
                     }

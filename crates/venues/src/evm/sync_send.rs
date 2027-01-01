@@ -328,9 +328,10 @@ impl SyncSender {
                 Err(error) if error.may_be_live || error.code == Some(SYNC_SEND_TIMEOUT_CODE) => {
                     // A gateway error may mean the node never saw the transaction.
                     // Resending the same bytes is harmless if it did ("already known").
-                    let resend = self
-                        .rpc
-                        .nullable::<String>("eth_sendRawTransaction", json!([hex_data(&signed.raw)]));
+                    let resend = self.rpc.nullable::<String>(
+                        "eth_sendRawTransaction",
+                        json!([hex_data(&signed.raw)]),
+                    );
                     // Not fatal on its own: the original send may still be live, and
                     // the receipt poll decides. Worth seeing when an endpoint is down.
                     if let Err(resend_error) = resend {

@@ -1,8 +1,8 @@
 use super::*;
 #[path = "hold_tests.rs"]
 mod hold_tests;
-use crate::pnl_mark::DefaultPnlMarkError;
 use crate::feed_indices::FeedIndices;
+use crate::pnl_mark::DefaultPnlMarkError;
 use monte_actors::{
     Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, ActorParams,
     Aggressor, InFlightIoc, OrderIntent, Quoter, RestingOrder,
@@ -108,12 +108,24 @@ fn pnl_monitor_enters_reduce_and_shutdown_modes() {
 #[test]
 fn set_mode_records_only_real_changes_and_keeps_the_latest() {
     let mut state = flat_state(DrawdownParams::new(500.0, 1500.0));
-    state.set_mode(StrategyMode::Normal, ModeChangeCause::ControlCommand, "no change");
+    state.set_mode(
+        StrategyMode::Normal,
+        ModeChangeCause::ControlCommand,
+        "no change",
+    );
     assert!(state.take_mode_changes().is_empty());
 
     for _ in 0..100 {
-        state.set_mode(StrategyMode::Stopped, ModeChangeCause::ControlCommand, "stop");
-        state.set_mode(StrategyMode::Normal, ModeChangeCause::ControlCommand, "resume");
+        state.set_mode(
+            StrategyMode::Stopped,
+            ModeChangeCause::ControlCommand,
+            "stop",
+        );
+        state.set_mode(
+            StrategyMode::Normal,
+            ModeChangeCause::ControlCommand,
+            "resume",
+        );
     }
     let changes = state.take_mode_changes();
     assert_eq!(changes.len(), 64);
@@ -341,8 +353,8 @@ fn runtime_allows_only_cancels_when_stopped_or_paused() {
 fn runtime_price_collar_blocks_out_of_band_orders_and_cancels_modifies() {
     let instrument = InstrumentId::from("KURU2.MONUSDC");
     let state = flat_state(DrawdownParams::new(500.0, 1500.0));
-    let runtime = StrategyRuntime::new(state)
-        .with_max_order_price_deviation_bps(instrument.clone(), 500.0);
+    let runtime =
+        StrategyRuntime::new(state).with_max_order_price_deviation_bps(instrument.clone(), 500.0);
     // Symmetric book: microprice = 100.0; 500 bps band is [95.0, 105.0].
     let book = BookEvent::new(
         instrument.clone(),
@@ -545,7 +557,9 @@ fn runtime_price_collar_excludes_own_resting_orders_from_book_reference() {
     // Excluding our own ask at 50.0 and partial PendingCancel bid at 99.0 leaves
     // external BBO 99 (qty 10) / 101 (qty 10) -> microprice 100.0.
     assert_close(
-        runtime.reference_price_for_book(&instrument, &book).unwrap(),
+        runtime
+            .reference_price_for_book(&instrument, &book)
+            .unwrap(),
         100.0,
     );
     // A sell at 52.0 is blocked against the external 100.0 reference (4800 bps > 500 bps).
@@ -583,7 +597,10 @@ fn runtime_price_collar_excludes_own_resting_orders_from_book_reference() {
         vec![BookLevel::new(99.0, 5.0)],
         vec![BookLevel::new(50.0, 10.0)],
     );
-    assert_eq!(runtime.reference_price_for_book(&instrument, &all_ours), None);
+    assert_eq!(
+        runtime.reference_price_for_book(&instrument, &all_ours),
+        None
+    );
     assert_eq!(
         runtime.gate_intent(
             OrderIntent::SubmitLimit {
@@ -1746,10 +1763,11 @@ fn engine_stops_reduce_position_after_its_reducing_fill() {
         &SignalRegistry::with_builtins(),
     )
     .unwrap();
-    engine
-        .strategy
-        .state
-        .set_mode(StrategyMode::ReducePosition, ModeChangeCause::ControlCommand, "operator");
+    engine.strategy.state.set_mode(
+        StrategyMode::ReducePosition,
+        ModeChangeCause::ControlCommand,
+        "operator",
+    );
     seed_feeds(&mut engine);
     for (timestamp, instrument, side, price) in [
         (1, "REF.MONUSDC", Side::Buy, 99.0),
@@ -1855,7 +1873,11 @@ fn a_reversed_fill_resumes_reducing_only_after_a_flat_stop() {
     let stopped = |marks_valid_since| {
         let mut state =
             flat_state(DrawdownParams::new(10.0, 20.0).with_pnl_mark_resume_delay_seconds(1.0));
-        state.set_mode(StrategyMode::ReducePosition, ModeChangeCause::ControlCommand, "operator");
+        state.set_mode(
+            StrategyMode::ReducePosition,
+            ModeChangeCause::ControlCommand,
+            "operator",
+        );
         state.pnl_marks_valid_since = marks_valid_since;
         state.stop_when_flat("flat".to_owned());
         state
@@ -1877,7 +1899,11 @@ fn a_reversed_fill_resumes_reducing_only_after_a_flat_stop() {
 
     // An operator, or a shutdown, confirming the stop makes it final.
     let mut state = stopped(Some(1));
-    state.set_mode(StrategyMode::Stopped, ModeChangeCause::ControlCommand, "operator");
+    state.set_mode(
+        StrategyMode::Stopped,
+        ModeChangeCause::ControlCommand,
+        "operator",
+    );
     state.resume_reducing_after_reversal(now);
     assert_eq!(state.mode, StrategyMode::Stopped);
 
@@ -4720,7 +4746,11 @@ fn a_leftover_an_aggressor_can_trade_is_not_flat() {
     for (actors, position, expected) in [
         (vec![quoter()], 0.04, StrategyMode::Stopped),
         (vec![aggressor()], 0.04, StrategyMode::ReducePosition),
-        (vec![quoter(), aggressor()], 0.04, StrategyMode::ReducePosition),
+        (
+            vec![quoter(), aggressor()],
+            0.04,
+            StrategyMode::ReducePosition,
+        ),
         (vec![quoter(), aggressor()], 1e-13, StrategyMode::Stopped),
     ] {
         let mut runtime = reducing_under_a_minimum_of_5(crystal, &actors, position);
@@ -5466,16 +5496,19 @@ fn an_unset_pnl_mark_reads_the_traded_book_not_the_valuation() {
     };
     let traded = InstrumentId::from("KURU1.MONUSDC");
     let mut engine = build(&config).unwrap();
-    for (instrument, bid, ask) in [("REF.MONUSDC", 199.0, 201.0), ("KURU1.MONUSDC", 99.0, 101.0)] {
+    for (instrument, bid, ask) in [
+        ("REF.MONUSDC", 199.0, 201.0),
+        ("KURU1.MONUSDC", 99.0, 101.0),
+    ] {
         engine
-            .on_market_data_packet(MarketDataPacket::new(vec![MarketDataUpdate::book_snapshot(
-                BookSnapshot::new(
+            .on_market_data_packet(MarketDataPacket::new(vec![
+                MarketDataUpdate::book_snapshot(BookSnapshot::new(
                     1,
                     instrument,
                     [FeedBookLevel::aggregate(bid, 10.0)],
                     [FeedBookLevel::aggregate(ask, 10.0)],
-                ),
-            )]))
+                )),
+            ]))
             .unwrap();
     }
     assert_eq!(
@@ -7451,7 +7484,10 @@ fn an_actor_waits_for_the_first_frame_of_a_book_the_strategy_does_not_need() {
             assert!(runner.engine.feeds_valid());
             assert!(runner.engine.unseeded_feeds().is_empty());
         }
-        assert!(unseen.order_requests.is_empty(), "no frame of the traded book yet");
+        assert!(
+            unseen.order_requests.is_empty(),
+            "no frame of the traded book yet"
+        );
 
         // The first frame must wake the Actor even if the reference stays quiet.
         let seen_empty = runner
@@ -7519,7 +7555,10 @@ fn an_actor_added_after_the_engine_is_built_quotes_an_empty_book_not_needed() {
             BookUpdate::new(2, Side::Buy, 100.0, 0.0, 10_000.0),
         )
         .unwrap();
-    assert!(unseen.order_requests.is_empty(), "no frame of the traded book yet");
+    assert!(
+        unseen.order_requests.is_empty(),
+        "no frame of the traded book yet"
+    );
 
     runner
         .engine
@@ -7586,7 +7625,10 @@ fn a_shared_cycle_quotes_an_empty_book_the_strategy_does_not_need() {
     };
 
     let unseen = shared_cycle(&mut engine, 2, &[], &shared);
-    assert!(unseen.order_requests.is_empty(), "no frame of the traded book yet");
+    assert!(
+        unseen.order_requests.is_empty(),
+        "no frame of the traded book yet"
+    );
 
     shared.on_book_snapshot(BookSnapshot::new(
         3,
@@ -8139,7 +8181,12 @@ fn a_modify_quoter_pipelines_reprices_only_where_the_venue_allows_it() {
         }
         runner.poll_venue().unwrap();
 
-        let before = runner.engine.strategy.own_venue_book_orders.clone().unwrap();
+        let before = runner
+            .engine
+            .strategy
+            .own_venue_book_orders
+            .clone()
+            .unwrap();
         let first = runner
             .on_book_update(
                 "REF.MONUSDC",
@@ -9198,10 +9245,11 @@ fn rejecting_a_shared_cancel_rechecks_the_survivor_while_reducing() {
         .clone();
     manager.apply_order_event(accepted(&c, 9)).unwrap();
     manager.apply_order_event(accepted(&b, 10)).unwrap();
-    engine
-        .strategy
-        .state
-        .set_mode(StrategyMode::ReducePosition, ModeChangeCause::ControlCommand, "operator");
+    engine.strategy.state.set_mode(
+        StrategyMode::ReducePosition,
+        ModeChangeCause::ControlCommand,
+        "operator",
+    );
     let cancel = OrderIntent::CancelOrder {
         actor_id: ActorId::from("Quoter:runner"),
         instrument: InstrumentId::from(instrument),
@@ -9261,7 +9309,10 @@ fn cancel_only_modes_retry_venue_error_cancel_rejection() {
             .state
             .drawdown_params
             .pnl_mark_resume_delay_ns = 1_000_000_000;
-        engine.strategy.state.set_mode(mode, ModeChangeCause::ControlCommand, "cancel-only test");
+        engine
+            .strategy
+            .state
+            .set_mode(mode, ModeChangeCause::ControlCommand, "cancel-only test");
         let cancel_requests = engine
             .order_manager
             .apply_intents(
@@ -9348,7 +9399,10 @@ fn each_fill_of_a_group_records_whether_its_order_was_being_canceled() {
             fill(1_003_000_000, "resting"),
         ])
         .unwrap();
-    let flags: Vec<bool> = cycles.iter().map(|cycle| cycle.filled_while_canceling).collect();
+    let flags: Vec<bool> = cycles
+        .iter()
+        .map(|cycle| cycle.filled_while_canceling)
+        .collect();
     for cycle in &cycles {
         if let Some(record) = &cycle.fill_record {
             assert_eq!(record.while_canceling, Some(cycle.filled_while_canceling));
@@ -9442,7 +9496,11 @@ fn stopped_already_filled_cancel_rejection_does_not_retry_cancel() {
 #[test]
 fn runtime_reevaluates_only_rejected_actor_on_cancel_rejected_when_stopped() {
     let mut state = flat_state(DrawdownParams::new(500.0, 1500.0));
-    state.set_mode(StrategyMode::Stopped, ModeChangeCause::ControlCommand, "operator stop");
+    state.set_mode(
+        StrategyMode::Stopped,
+        ModeChangeCause::ControlCommand,
+        "operator stop",
+    );
     let mut runtime = StrategyRuntime::new(state);
     runtime.add_actor(ActorSlot::new(
         Box::new(StaticIntentActor::new(

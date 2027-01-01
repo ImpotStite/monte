@@ -263,12 +263,11 @@ fn dispatch_rest(
                 return (503, json!({"code": -1008, "msg": "Server busy"}));
             }
             st.countdown_calls.push((sym.clone(), ms));
-            (
-                200,
-                json!({"symbol": sym, "countdownTime": ms.to_string()}),
-            )
+            (200, json!({"symbol": sym, "countdownTime": ms.to_string()}))
         }
-        ("POST", "/fapi/v1/listenKey") => (200, json!({"listenKey": "fake_based_listen_key_64chars"})),
+        ("POST", "/fapi/v1/listenKey") => {
+            (200, json!({"listenKey": "fake_based_listen_key_64chars"}))
+        }
         ("PUT", "/fapi/v1/listenKey") => (200, json!({})),
         ("DELETE", "/fapi/v1/listenKey") => {
             st.listen_key_deletes += 1;
@@ -344,7 +343,11 @@ fn dispatch_rest(
             let cloid = params.get("origClientOrderId").cloned().unwrap_or_default();
             let new_price = params.get("price").cloned().unwrap_or_default();
             let new_qty = params.get("quantity").cloned().unwrap_or_default();
-            if let Some(o) = st.open_orders.iter_mut().find(|o| o.client_order_id == cloid) {
+            if let Some(o) = st
+                .open_orders
+                .iter_mut()
+                .find(|o| o.client_order_id == cloid)
+            {
                 o.price = new_price.clone();
                 o.qty = new_qty.clone();
                 let updated = o.clone();
@@ -507,7 +510,10 @@ fn dispatch_rest(
                 .collect();
             (200, Value::Array(filtered))
         }
-        _ => (404, json!({"code": -1000, "msg": format!("unhandled {method} {path}")})),
+        _ => (
+            404,
+            json!({"code": -1000, "msg": format!("unhandled {method} {path}")}),
+        ),
     }
 }
 
@@ -527,7 +533,13 @@ fn wait_events(venue: &mut WorkerVenue, count: usize) -> Vec<OrderEvent> {
     out
 }
 
-fn submit_req(id: &str, side: Side, price: f64, quantity: f64, post_only: bool) -> SubmitOrderRequest {
+fn submit_req(
+    id: &str,
+    side: Side,
+    price: f64,
+    quantity: f64,
+    post_only: bool,
+) -> SubmitOrderRequest {
     SubmitOrderRequest {
         timestamp: 1_000,
         internal_order_id: InternalOrderId::from(id),
@@ -593,9 +605,15 @@ fn startup_checks_resting_orders_foreign_market_and_dead_man_switch() {
     {
         let st = fake.state.lock().unwrap();
         assert_eq!(st.leverage_set, Some(("BTCUSDT".into(), 10)));
-        assert!(st.open_orders.is_empty(), "startup should clear resting orders");
+        assert!(
+            st.open_orders.is_empty(),
+            "startup should clear resting orders"
+        );
         assert!(st.cancel_all_calls >= 1);
-        assert_eq!(st.countdown_calls.first(), Some(&("BTCUSDT".into(), 30_000)));
+        assert_eq!(
+            st.countdown_calls.first(),
+            Some(&("BTCUSDT".into(), 30_000))
+        );
     }
     // Clean shutdown disarms dead-man switch and deletes listenKey.
     drop(venue);
@@ -615,7 +633,9 @@ fn submit_fill_cancel_modify_and_post_only_reject_keeps_parent() {
         .submit(submit_req("o1", Side::Buy, 48000.0, 0.002, true))
         .unwrap();
     let evs = wait_events(&mut venue, 1);
-    assert!(matches!(&evs[0], OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "o1"));
+    assert!(
+        matches!(&evs[0], OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "o1")
+    );
 
     // 2. Partial fill on User Data Stream with fee in USDT.
     let cloid1 = fake.state.lock().unwrap().open_orders[0]
@@ -652,8 +672,12 @@ fn submit_fill_cancel_modify_and_post_only_reject_keeps_parent() {
     ));
 
     // 3. Modify that would cross (-5022): Atlas keeps parent resting!
-    fake.state.lock().unwrap().next_modify_error =
-        Some((400, -5022, "Due to the order could not be executed as maker, the Post Only order will be rejected.".into()));
+    fake.state.lock().unwrap().next_modify_error = Some((
+        400,
+        -5022,
+        "Due to the order could not be executed as maker, the Post Only order will be rejected."
+            .into(),
+    ));
     venue
         .replace(ReplaceOrderRequest {
             cancel: cancel_req("o1", Side::Buy),
@@ -680,14 +704,20 @@ fn submit_fill_cancel_modify_and_post_only_reject_keeps_parent() {
         })
         .unwrap();
     let evs = wait_events(&mut venue, 2);
-    assert!(matches!(&evs[0], OrderEvent::CancelAccepted { internal_order_id, .. } if internal_order_id.as_str() == "o1"));
-    assert!(matches!(&evs[1], OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "o3"));
+    assert!(
+        matches!(&evs[0], OrderEvent::CancelAccepted { internal_order_id, .. } if internal_order_id.as_str() == "o1")
+    );
+    assert!(
+        matches!(&evs[1], OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "o3")
+    );
     assert_eq!(fake.state.lock().unwrap().open_orders[0].qty, "0.003");
 
     // 5. Cancel o3 via cancel_all.
     venue.cancel_all(vec![cancel_req("o3", Side::Buy)]).unwrap();
     let evs = wait_events(&mut venue, 1);
-    assert!(matches!(&evs[0], OrderEvent::CancelAccepted { internal_order_id, .. } if internal_order_id.as_str() == "o3"));
+    assert!(
+        matches!(&evs[0], OrderEvent::CancelAccepted { internal_order_id, .. } if internal_order_id.as_str() == "o3")
+    );
 }
 
 #[test]
@@ -788,7 +818,10 @@ fn dead_man_switch_refresh_failure_triggers_recovery() {
     std::thread::sleep(Duration::from_millis(250));
     assert!(venue.check_health().is_ok());
     let calls = fake.state.lock().unwrap().countdown_calls.len();
-    assert!(calls >= 2, "expected startup + re-arm countdown calls, got {calls}");
+    assert!(
+        calls >= 2,
+        "expected startup + re-arm countdown calls, got {calls}"
+    );
 }
 
 /// The HTTP client returns only with the response, so `send_done_ts` stays
@@ -800,7 +833,11 @@ fn a_rest_send_leaves_send_done_ts_empty() {
     venue
         .submit(submit_req("timed", Side::Buy, 48000.0, 0.002, true))
         .unwrap();
-    crate::worker::assert_sent_and_answered(&mut venue, "timed", crate::worker::WriteTime::Unmeasured);
+    crate::worker::assert_sent_and_answered(
+        &mut venue,
+        "timed",
+        crate::worker::WriteTime::Unmeasured,
+    );
 }
 
 #[test]
@@ -900,7 +937,10 @@ fn early_cancel_2011_after_submit_accepted_defers_and_drains() {
             13,
         )
         .unwrap();
-    assert!(cxl_ev.is_empty(), "expected deferred cancel, got {cxl_ev:?}");
+    assert!(
+        cxl_ev.is_empty(),
+        "expected deferred cancel, got {cxl_ev:?}"
+    );
 
     // Draining deferred cancels immediately produces the retry cancel.
     let deferred = orders.drain_deferred_cancels();
@@ -1013,8 +1053,12 @@ fn modify_http_200_terminal_statuses_close_orders() {
             13,
         )
         .unwrap();
-    assert!(matches!(ev[0].event, OrderEvent::CancelAccepted { ref internal_order_id, .. } if internal_order_id == &p1));
-    assert!(matches!(ev[1].event, OrderEvent::Rejected { ref internal_order_id, reason: RejectReason::PostOnlyWouldCross(_), .. } if internal_order_id == &c1));
+    assert!(
+        matches!(ev[0].event, OrderEvent::CancelAccepted { ref internal_order_id, .. } if internal_order_id == &p1)
+    );
+    assert!(
+        matches!(ev[1].event, OrderEvent::Rejected { ref internal_order_id, reason: RejectReason::PostOnlyWouldCross(_), .. } if internal_order_id == &c1)
+    );
     assert!(!orders.has_open_orders());
 
     // HTTP 200 with status=FILLED transfers to child and immediately marks child terminal.
@@ -1164,13 +1208,19 @@ fn delayed_rest_submit_and_modify_replies_do_not_clobber_active_child() {
 
     // Delayed REST submit(P) and modify(P->C1) replies must NOT overwrite by_cloid/by_oid.
     let _ = orders
-        .on_submit_reply(&p, RestCallResult::Ok(json!({"orderId": 1000, "updateTime": 100})), 16)
+        .on_submit_reply(
+            &p,
+            RestCallResult::Ok(json!({"orderId": 1000, "updateTime": 100})),
+            16,
+        )
         .unwrap();
     let _ = orders
         .on_modify_reply(
             &p,
             &c1,
-            RestCallResult::Ok(json!({"orderId": 1000, "status": "NEW", "origQty": "0.002", "updateTime": 101})),
+            RestCallResult::Ok(
+                json!({"orderId": 1000, "status": "NEW", "origQty": "0.002", "updateTime": 101}),
+            ),
             17,
         )
         .unwrap();
@@ -1193,7 +1243,11 @@ fn stream_gap_clears_trade_watermark_and_replace_validates_tif_and_post_only() {
         .submit(&submit_req("p", Side::Buy, 48000.0, 0.002, true), 10)
         .unwrap();
     let _ = orders
-        .on_submit_reply(&p, RestCallResult::Ok(json!({"orderId": 10, "updateTime": 100})), 11)
+        .on_submit_reply(
+            &p,
+            RestCallResult::Ok(json!({"orderId": 10, "updateTime": 100})),
+            11,
+        )
         .unwrap();
 
     // OE-5: replace rejects post_only change and non-GTC time_in_force.
@@ -1206,7 +1260,13 @@ fn stream_gap_clears_trade_watermark_and_replace_validates_tif_and_post_only() {
             12,
         )
         .unwrap_err();
-    assert!(err.iter().any(|e| matches!(e.event, OrderEvent::Rejected { reason: RejectReason::InvalidOrder(_), .. })));
+    assert!(err.iter().any(|e| matches!(
+        e.event,
+        OrderEvent::Rejected {
+            reason: RejectReason::InvalidOrder(_),
+            ..
+        }
+    )));
 
     let mut ioc_sub = submit_req("c_bad_ioc", Side::Buy, 48001.0, 0.002, true);
     ioc_sub.time_in_force = TimeInForce::Ioc;
@@ -1219,7 +1279,13 @@ fn stream_gap_clears_trade_watermark_and_replace_validates_tif_and_post_only() {
             13,
         )
         .unwrap_err();
-    assert!(err.iter().any(|e| matches!(e.event, OrderEvent::Rejected { reason: RejectReason::InvalidOrder(_), .. })));
+    assert!(err.iter().any(|e| matches!(
+        e.event,
+        OrderEvent::Rejected {
+            reason: RejectReason::InvalidOrder(_),
+            ..
+        }
+    )));
 
     // OE-2: stream gap disables last_trade_id watermark until cleared.
     orders.last_trade_id = Some(500);
@@ -1404,7 +1470,10 @@ fn cancel_all_emits_expired_for_unrequested_and_defers_for_inflight_submit() {
     // In-flight submit O_inflight (included in cancel_all requests before POST replies).
     let o_inflight = InternalOrderId::from("o_inflight");
     let _ = orders
-        .submit(&submit_req("o_inflight", Side::Buy, 48001.0, 0.002, true), 12)
+        .submit(
+            &submit_req("o_inflight", Side::Buy, 48001.0, 0.002, true),
+            12,
+        )
         .unwrap();
 
     let (covered, uncovered) = orders.prepare_cancel_all(&[cancel_req("o_inflight", Side::Buy)]);
@@ -1479,7 +1548,10 @@ fn cancel_all_emits_expired_for_unrequested_and_defers_for_inflight_submit() {
             16,
         )
         .unwrap();
-    assert!(ev.is_empty(), "-2011 on CancelAll follow-up must wait for WS CANCELED");
+    assert!(
+        ev.is_empty(),
+        "-2011 on CancelAll follow-up must wait for WS CANCELED"
+    );
     let ev = orders
         .on_stream_event(
             &json!({
@@ -1869,7 +1941,10 @@ fn a_strategy_ioc_is_sent_as_ioc() {
         ..submit_req("ioc", Side::Buy, 48000.0, 0.002, false)
     };
     let sent = test_based_orders().submit(&ioc, 10).unwrap();
-    assert!(sent.params.contains(&("timeInForce", "IOC".to_owned())), "{sent:?}");
+    assert!(
+        sent.params.contains(&("timeInForce", "IOC".to_owned())),
+        "{sent:?}"
+    );
 }
 
 #[test]

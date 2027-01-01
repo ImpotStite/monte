@@ -36,10 +36,10 @@ mod polymarket;
 mod profile;
 mod pyth;
 mod qfex;
-mod sequenced;
 mod receive_time;
 pub(crate) mod recorded_markets;
 pub(crate) mod segments;
+mod sequenced;
 mod size_rules;
 mod tardis;
 mod tardis_prefetch;
@@ -65,22 +65,19 @@ pub(crate) use bybit::load_test_packets as load_bybit_test_packets;
 #[cfg(test)]
 pub(crate) use kraken::load_test_packets as load_kraken_test_packets;
 
-pub use tardis_prefetch::tardis_prefetch_coverage;
 pub use generic::{HistoricalArchiveSource, HistoricalFeedSource};
 pub use size_rules::{
     RecordedBuilderFees, RecordedSizeRules, RecordedTicks, recorded_base_asset,
     recorded_kraken_futures_definition, recorded_pendle_lob_pt_decimals,
     recorded_phoenix_size_rules, recorded_size_rules, size_units_for_step, units_per_step,
 };
+pub use tardis_prefetch::tardis_prefetch_coverage;
 
 use crate::aftermath_perps::replay::AftermathPerpsHistoricalSource;
 use crate::crystal::replay::CrystalHistoricalSource;
 use crate::kuru2::replay::Kuru2HistoricalSource;
 use crate::pendle::replay::PendleHistoricalSource;
 use crate::recorder_common::env_var_any;
-use monte_core::{InstrumentId, Side, Timestamp};
-use monte_engine::{MarketDataPacket, MarketDataUpdate, SourceExchange};
-use monte_feed::BlockchainAttrs;
 use anyhow::{Result, anyhow, bail};
 use atlas::AtlasHistoricalSource;
 use based::BasedHistoricalSource;
@@ -92,6 +89,11 @@ use coinbase::CoinbaseHistoricalSource;
 use continuation::ReplayContinuation;
 use databento::DatabentoHistoricalSource;
 use extended::ExtendedHistoricalSource;
+pub use fallback::{
+    KNOWN_COLOS, ReplaySourceKind, ReplaySourceSpan, TOKYO_TARDIS_FALLBACK_VENUES,
+    allows_tardis_fallback, get_latency_between_ms, get_latency_between_ns,
+    get_tardis_colo_for_exchange, shift_packet_timestamps, tardis_shift_ns_for_instrument,
+};
 use generic::GenericHistoricalSource;
 use hellotrade::HelloTradeHistoricalSource;
 use hyperliquid::HyperliquidHistoricalSource;
@@ -99,6 +101,9 @@ use kalshi::KalshiHistoricalSource;
 use kraken::KrakenHistoricalSource;
 use kuru::KuruHistoricalSource;
 use lighter::LighterHistoricalSource;
+use monte_core::{InstrumentId, Side, Timestamp};
+use monte_engine::{MarketDataPacket, MarketDataUpdate, SourceExchange};
+use monte_feed::BlockchainAttrs;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 use okx::OkxHistoricalSource;
@@ -107,23 +112,18 @@ use phoenix::PhoenixHistoricalSource;
 use polymarket::PolymarketHistoricalSource;
 use pyth::PythHistoricalSource;
 use qfex::QfexHistoricalSource;
-use sequenced::SequencedSource;
 use receive_time::ReceiveClock;
-use tardis::TardisHistoricalSource;
-use travix::TravixHistoricalSource;
-use upbit::UpbitHistoricalSource;
-pub use fallback::{
-    KNOWN_COLOS, ReplaySourceKind, ReplaySourceSpan, TOKYO_TARDIS_FALLBACK_VENUES,
-    allows_tardis_fallback, get_latency_between_ms, get_latency_between_ns,
-    get_tardis_colo_for_exchange, shift_packet_timestamps, tardis_shift_ns_for_instrument,
-};
+use sequenced::SequencedSource;
+#[cfg(feature = "profiling")]
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 #[cfg(feature = "profiling")]
-use std::cell::RefCell;
-#[cfg(feature = "profiling")]
 use std::time::Instant;
 use std::{path::PathBuf, sync::mpsc, thread};
+use tardis::TardisHistoricalSource;
+use travix::TravixHistoricalSource;
+use upbit::UpbitHistoricalSource;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ChainPosition {
@@ -549,10 +549,7 @@ impl HistoricalMarketDataReader {
 
     /// Snapshot the coalesced per-instrument source spans loaded by this reader.
     pub fn provenance(&self) -> BTreeMap<InstrumentId, Vec<ReplaySourceSpan>> {
-        self.provenance
-            .lock()
-            .expect("provenance lock")
-            .clone()
+        self.provenance.lock().expect("provenance lock").clone()
     }
 
     fn record_provenance(&self, instrument: &InstrumentId, span: ReplaySourceSpan) {
@@ -599,7 +596,13 @@ impl HistoricalMarketDataReader {
     }
 
     fn is_external(&self, instrument: &InstrumentId) -> bool {
-        matches!(self.feed_sources.get(instrument), Some(HistoricalFeedSource { source: HistoricalArchiveSource::External, .. }))
+        matches!(
+            self.feed_sources.get(instrument),
+            Some(HistoricalFeedSource {
+                source: HistoricalArchiveSource::External,
+                ..
+            })
+        )
     }
 
     /// Fail if replay gives `instrument` receive times other than those of our
@@ -614,7 +617,10 @@ impl HistoricalMarketDataReader {
                 dir.display()
             );
         }
-        let venue = instrument.as_str().split_once('.').map_or("", |(venue, _)| venue);
+        let venue = instrument
+            .as_str()
+            .split_once('.')
+            .map_or("", |(venue, _)| venue);
         if venue == monte_venues::pyth::VENUE || monte_venues::databento::is_venue(venue) {
             bail!("{instrument} replays on its data provider's clock, not your recorder's");
         }
@@ -642,12 +648,8 @@ impl HistoricalMarketDataReader {
             end_ns,
         )?;
         if !ticks.sizes.is_empty() && self.fallback_shift_ns(instrument).is_some() {
-            ticks.partial |= fallback::has_fallback_span(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-            )?;
+            ticks.partial |=
+                fallback::has_fallback_span(&self.market_data_root, instrument, start_ns, end_ns)?;
         }
         Ok(ticks)
     }
@@ -694,7 +696,8 @@ impl HistoricalMarketDataReader {
     ) -> Result<Vec<MarketDataPacket>> {
         let packets = if let (Some(fallback_root), Some(shift_ns)) = (
             self.fallback_market_data_root.as_deref(),
-            self.fallback_shift_ns(instrument).filter(|_| !self.is_external(instrument)),
+            self.fallback_shift_ns(instrument)
+                .filter(|_| !self.is_external(instrument)),
         ) {
             let (spans, tardis_dir) = fallback::plan_replay_spans(
                 &self.market_data_root,
@@ -716,9 +719,7 @@ impl HistoricalMarketDataReader {
                     None => local_active,
                 };
                 let transitioning = prev_source.is_some_and(|prev| prev != span.source);
-                if transitioning
-                    && let Some(cont) = continuation.as_deref_mut()
-                {
+                if transitioning && let Some(cont) = continuation.as_deref_mut() {
                     match span.source {
                         ReplaySourceKind::Primary => cont.reset_primary(),
                         ReplaySourceKind::TardisFallback => cont.reset_fallback(),
@@ -754,7 +755,9 @@ impl HistoricalMarketDataReader {
                             tardis_start,
                             tardis_end,
                             require_end_coverage && is_last,
-                            continuation.as_deref_mut().map(ReplayContinuation::fallback_mut),
+                            continuation
+                                .as_deref_mut()
+                                .map(ReplayContinuation::fallback_mut),
                             #[cfg(feature = "profiling")]
                             profile.as_deref_mut(),
                         )?;
@@ -826,7 +829,8 @@ impl HistoricalMarketDataReader {
             .into_iter()
             .map(|packet| crate::quantity_scaling::scale_packet(packet, multiplier))
             .collect();
-        if self.is_external(instrument) || !SourceExchange::from_instrument(instrument).is_onchain() {
+        if self.is_external(instrument) || !SourceExchange::from_instrument(instrument).is_onchain()
+        {
             return Ok(packets);
         }
         let mut local = ReceiveClock::default();
@@ -887,9 +891,7 @@ impl HistoricalMarketDataReader {
                 channel,
             }) => {
                 if let Some(ch) = channel {
-                    bail!(
-                        "native archive source for {instrument} does not support channel {ch:?}"
-                    );
+                    bail!("native archive source for {instrument} does not support channel {ch:?}");
                 }
                 (false, None)
             }
@@ -923,56 +925,15 @@ impl HistoricalMarketDataReader {
                 "GUM" => load!(SequencedSource::perps("gum", exchange)),
                 "GATE" => load!(SequencedSource::both("gate", exchange)),
                 "KUCOIN" => load!(SequencedSource::both("kucoin", exchange)),
-            "EXTENDED" => load!(ExtendedHistoricalSource),
-            "ATLAS" => load!(AtlasHistoricalSource),
-            "LIGHTER" => load!(LighterHistoricalSource),
-            "HELLOTRADE" => load!(HelloTradeHistoricalSource),
-            "PENDLELOB" => load!(PendleLobHistoricalSource),
-            "PHOENIX" => load!(PhoenixHistoricalSource),
-            "QFEX" => load!(QfexHistoricalSource),
-            "KALSHI" => load!(KalshiHistoricalSource),
-            "TRAVIX" => TravixHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            "HYPERLIQUID" => HyperliquidHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            "COINBASE" => CoinbaseHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            monte_venues::pyth::VENUE => PythHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            venue if monte_venues::databento::is_venue(venue) => DatabentoHistoricalSource
-                .load_packets(
+                "EXTENDED" => load!(ExtendedHistoricalSource),
+                "ATLAS" => load!(AtlasHistoricalSource),
+                "LIGHTER" => load!(LighterHistoricalSource),
+                "HELLOTRADE" => load!(HelloTradeHistoricalSource),
+                "PENDLELOB" => load!(PendleLobHistoricalSource),
+                "PHOENIX" => load!(PhoenixHistoricalSource),
+                "QFEX" => load!(QfexHistoricalSource),
+                "KALSHI" => load!(KalshiHistoricalSource),
+                "TRAVIX" => TravixHistoricalSource.load_packets(
                     &self.market_data_root,
                     instrument,
                     start_ns,
@@ -982,122 +943,7 @@ impl HistoricalMarketDataReader {
                     #[cfg(feature = "profiling")]
                     profile.as_deref_mut(),
                 ),
-            "BYBIT" => BybitHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            "BASED" => BasedHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            "BINANCE" => BinanceHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            "BITGET" => BitgetHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            "CDC" => CdcHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            "KRAKEN" => KrakenHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            "OKX" => OkxHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            "POLYMARKET" => PolymarketHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            "UPBIT" => UpbitHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            "AFPERPS" => AftermathPerpsHistoricalSource.load_packets(
-                &self.market_data_root, instrument, start_ns, end_ns, require_end_coverage,
-                continuation.as_deref_mut(), #[cfg(feature = "profiling")] profile.as_deref_mut(),
-            ),
-            "CRYSTAL" => CrystalHistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            "KURU2" => Kuru2HistoricalSource.load_packets(
-                &self.market_data_root,
-                instrument,
-                start_ns,
-                end_ns,
-                require_end_coverage,
-                continuation.as_deref_mut(),
-                #[cfg(feature = "profiling")]
-                profile.as_deref_mut(),
-            ),
-            monte_venues::univ3::definition::VENUE => {
-                crate::clmm::replay::load_pool_packets::<crate::univ3::Univ3>(
+                "HYPERLIQUID" => HyperliquidHistoricalSource.load_packets(
                     &self.market_data_root,
                     instrument,
                     start_ns,
@@ -1106,10 +952,8 @@ impl HistoricalMarketDataReader {
                     continuation.as_deref_mut(),
                     #[cfg(feature = "profiling")]
                     profile.as_deref_mut(),
-                )
-            }
-            monte_venues::univ4::definition::VENUE => {
-                crate::clmm::replay::load_pool_packets::<crate::univ4::Univ4>(
+                ),
+                "COINBASE" => CoinbaseHistoricalSource.load_packets(
                     &self.market_data_root,
                     instrument,
                     start_ns,
@@ -1118,42 +962,206 @@ impl HistoricalMarketDataReader {
                     continuation.as_deref_mut(),
                     #[cfg(feature = "profiling")]
                     profile.as_deref_mut(),
-                )
-            }
-            monte_venues::pendle::definition::VENUE => load!(PendleHistoricalSource),
-            monte_venues::slipstream::definition::VENUE => {
-                crate::clmm::replay::load_pool_packets::<crate::slipstream::Slipstream>(
+                ),
+                monte_venues::pyth::VENUE => PythHistoricalSource.load_packets(
                     &self.market_data_root,
                     instrument,
                     start_ns,
                     end_ns,
                     require_end_coverage,
-                    continuation,
+                    continuation.as_deref_mut(),
                     #[cfg(feature = "profiling")]
                     profile.as_deref_mut(),
-                )
-            }
-            other
-                if allow_external_fallback
-                    && (crate::instrument_metadata::is_external_venue(other)
-                        || GenericHistoricalSource::has_archive(
-                            &self.market_data_root,
-                            instrument,
-                        )) =>
-            {
-                GenericHistoricalSource.load_packets(
+                ),
+                venue if monte_venues::databento::is_venue(venue) => DatabentoHistoricalSource
+                    .load_packets(
+                        &self.market_data_root,
+                        instrument,
+                        start_ns,
+                        end_ns,
+                        require_end_coverage,
+                        continuation.as_deref_mut(),
+                        #[cfg(feature = "profiling")]
+                        profile.as_deref_mut(),
+                    ),
+                "BYBIT" => BybitHistoricalSource.load_packets(
                     &self.market_data_root,
                     instrument,
-                    None,
                     start_ns,
                     end_ns,
                     require_end_coverage,
-                    continuation,
+                    continuation.as_deref_mut(),
                     #[cfg(feature = "profiling")]
                     profile.as_deref_mut(),
-                )
-            }
-            other => bail!("unsupported historical market data exchange {other}"),
+                ),
+                "BASED" => BasedHistoricalSource.load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    continuation.as_deref_mut(),
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
+                "BINANCE" => BinanceHistoricalSource.load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    continuation.as_deref_mut(),
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
+                "BITGET" => BitgetHistoricalSource.load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    continuation.as_deref_mut(),
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
+                "CDC" => CdcHistoricalSource.load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    continuation.as_deref_mut(),
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
+                "KRAKEN" => KrakenHistoricalSource.load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    continuation.as_deref_mut(),
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
+                "OKX" => OkxHistoricalSource.load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    continuation.as_deref_mut(),
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
+                "POLYMARKET" => PolymarketHistoricalSource.load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    continuation.as_deref_mut(),
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
+                "UPBIT" => UpbitHistoricalSource.load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    continuation.as_deref_mut(),
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
+                "AFPERPS" => AftermathPerpsHistoricalSource.load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    continuation.as_deref_mut(),
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
+                "CRYSTAL" => CrystalHistoricalSource.load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    continuation.as_deref_mut(),
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
+                "KURU2" => Kuru2HistoricalSource.load_packets(
+                    &self.market_data_root,
+                    instrument,
+                    start_ns,
+                    end_ns,
+                    require_end_coverage,
+                    continuation.as_deref_mut(),
+                    #[cfg(feature = "profiling")]
+                    profile.as_deref_mut(),
+                ),
+                monte_venues::univ3::definition::VENUE => {
+                    crate::clmm::replay::load_pool_packets::<crate::univ3::Univ3>(
+                        &self.market_data_root,
+                        instrument,
+                        start_ns,
+                        end_ns,
+                        require_end_coverage,
+                        continuation.as_deref_mut(),
+                        #[cfg(feature = "profiling")]
+                        profile.as_deref_mut(),
+                    )
+                }
+                monte_venues::univ4::definition::VENUE => {
+                    crate::clmm::replay::load_pool_packets::<crate::univ4::Univ4>(
+                        &self.market_data_root,
+                        instrument,
+                        start_ns,
+                        end_ns,
+                        require_end_coverage,
+                        continuation.as_deref_mut(),
+                        #[cfg(feature = "profiling")]
+                        profile.as_deref_mut(),
+                    )
+                }
+                monte_venues::pendle::definition::VENUE => load!(PendleHistoricalSource),
+                monte_venues::slipstream::definition::VENUE => {
+                    crate::clmm::replay::load_pool_packets::<crate::slipstream::Slipstream>(
+                        &self.market_data_root,
+                        instrument,
+                        start_ns,
+                        end_ns,
+                        require_end_coverage,
+                        continuation,
+                        #[cfg(feature = "profiling")]
+                        profile.as_deref_mut(),
+                    )
+                }
+                other
+                    if allow_external_fallback
+                        && (crate::instrument_metadata::is_external_venue(other)
+                            || GenericHistoricalSource::has_archive(
+                                &self.market_data_root,
+                                instrument,
+                            )) =>
+                {
+                    GenericHistoricalSource.load_packets(
+                        &self.market_data_root,
+                        instrument,
+                        None,
+                        start_ns,
+                        end_ns,
+                        require_end_coverage,
+                        continuation,
+                        #[cfg(feature = "profiling")]
+                        profile.as_deref_mut(),
+                    )
+                }
+                other => bail!("unsupported historical market data exchange {other}"),
             }
         }
     }
@@ -1477,7 +1485,10 @@ pub(crate) fn parse_uuid_u128(raw: &str) -> Option<u128> {
 }
 
 pub(crate) fn parse_hex_bytes<const N: usize>(raw: &str) -> Option<[u8; N]> {
-    let hex = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")).unwrap_or(raw);
+    let hex = raw
+        .strip_prefix("0x")
+        .or_else(|| raw.strip_prefix("0X"))
+        .unwrap_or(raw);
     let bytes = hex.as_bytes();
     if bytes.len() != N * 2 {
         return None;
@@ -1834,8 +1845,14 @@ mod tests {
             Some(expected)
         );
         assert_eq!(parse_uuid_u128("550e8400-e29b-41d4-a716-44665544000"), None);
-        assert_eq!(parse_uuid_u128("550e8400-e29b-41d4-a716-4466554400000"), None);
-        assert_eq!(parse_uuid_u128("550e8400-e29b-41d4-a716-44665544000z"), None);
+        assert_eq!(
+            parse_uuid_u128("550e8400-e29b-41d4-a716-4466554400000"),
+            None
+        );
+        assert_eq!(
+            parse_uuid_u128("550e8400-e29b-41d4-a716-44665544000z"),
+            None
+        );
     }
 
     #[test]
@@ -1844,18 +1861,30 @@ mod tests {
         let mut expected32 = [0u8; 32];
         expected32[0] = 0xab;
         assert_eq!(parse_hex_bytes::<32>(&hex32), Some(expected32));
-        assert_eq!(parse_hex_bytes::<32>(&format!("0x{hex32}")), Some(expected32));
-        assert_eq!(parse_hex_bytes::<32>(&format!("0X{hex32}")), Some(expected32));
+        assert_eq!(
+            parse_hex_bytes::<32>(&format!("0x{hex32}")),
+            Some(expected32)
+        );
+        assert_eq!(
+            parse_hex_bytes::<32>(&format!("0X{hex32}")),
+            Some(expected32)
+        );
         assert_eq!(parse_hex_bytes::<32>(&hex32[..62]), None);
         assert_eq!(parse_hex_bytes::<32>(&format!("{hex32}00")), None);
-        assert_eq!(parse_hex_bytes::<32>(&format!("zz{}", "00".repeat(31))), None);
+        assert_eq!(
+            parse_hex_bytes::<32>(&format!("zz{}", "00".repeat(31))),
+            None
+        );
 
         let hex40 = format!("de{}ad", "00".repeat(38));
         let mut expected40 = [0u8; 40];
         expected40[0] = 0xde;
         expected40[39] = 0xad;
         assert_eq!(parse_hex_bytes::<40>(&hex40), Some(expected40));
-        assert_eq!(parse_hex_bytes::<40>(&format!("0x{hex40}")), Some(expected40));
+        assert_eq!(
+            parse_hex_bytes::<40>(&format!("0x{hex40}")),
+            Some(expected40)
+        );
         assert_eq!(parse_hex_bytes::<40>(&hex32), None);
     }
 }

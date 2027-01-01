@@ -16,10 +16,10 @@
 mod direct;
 
 use super::binance_book::{deltas_replay_direct, snapshot_replay_direct};
+use super::collect_packets;
 use super::continuation::ReplayContinuation;
 use super::recorded_markets::market_dir_name;
 use super::segments::Segments;
-use super::collect_packets;
 use crate::avro_files::{discover_avro_files, ensure_partition_covers_end};
 use crate::level_events::{Level, LevelChange, is_print};
 use crate::local_book::LocalBook;
@@ -557,8 +557,7 @@ impl TardisBookState {
             }
             // Clear any resting bids at or above the new best ask to avoid crossing.
             for crossed_bid in self.raw_book.levels_better_than(Side::Buy, ask_price) {
-                self.overlaid
-                    .insert(price_key(Side::Buy, crossed_bid), 0.0);
+                self.overlaid.insert(price_key(Side::Buy, crossed_bid), 0.0);
             }
             if self.raw_book.size_at(Side::Buy, ask_price) > 0.0 {
                 self.overlaid.insert(price_key(Side::Buy, ask_price), 0.0);

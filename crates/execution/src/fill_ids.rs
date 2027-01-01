@@ -35,6 +35,9 @@ mod tests {
         }
         assert!(["a", "b", "c"].iter().all(|id| ids.contains(id)));
         assert!(!ids.contains("d"));
-        assert_eq!(ids.0.iter().map(|id| &**id).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(
+            ids.0.iter().map(|id| &**id).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
     }
 }

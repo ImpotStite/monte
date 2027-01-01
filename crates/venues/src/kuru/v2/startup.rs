@@ -375,15 +375,14 @@ impl Kuru2ReconcileReader {
             )));
         }
         let market_address = market_address.into();
-        let market_bytes =
-            parse_address(&market_address).map_err(|error| ExecutionError::new(error.to_string()))?;
+        let market_bytes = parse_address(&market_address)
+            .map_err(|error| ExecutionError::new(error.to_string()))?;
         let account_core = read_contract_address(&rpc, &market_address, "accountCore()")?;
         let account_core_bytes =
             parse_address(&account_core).map_err(|error| ExecutionError::new(error.to_string()))?;
         let base_token = read_contract_address(&rpc, &market_address, "baseToken()")?;
         let base_token_word = address_word(
-            &parse_address(&base_token)
-                .map_err(|error| ExecutionError::new(error.to_string()))?,
+            &parse_address(&base_token).map_err(|error| ExecutionError::new(error.to_string()))?,
         );
 
         let mut calls = Vec::with_capacity(usize::from(slots::MAX_SLOTS) + 2);
@@ -392,7 +391,10 @@ impl Kuru2ReconcileReader {
                 target: market_bytes,
                 call_data: encode_call(
                     views::GET_ORDER_ID,
-                    &[uint_word(u128::from(account_id)), uint_word(u128::from(slot))],
+                    &[
+                        uint_word(u128::from(account_id)),
+                        uint_word(u128::from(slot)),
+                    ],
                 ),
             });
         }
@@ -810,7 +812,8 @@ mod tests {
         use crate::evm::hex::hex_data;
         use crate::evm::multicall::encode_aggregate_return;
 
-        let mut slot_words: Vec<Vec<u8>> = vec![uint_word(0).to_vec(); usize::from(slots::MAX_SLOTS)];
+        let mut slot_words: Vec<Vec<u8>> =
+            vec![uint_word(0).to_vec(); usize::from(slots::MAX_SLOTS)];
         slot_words[2] = uint_word(9001).to_vec();
         slot_words[61] = uint_word(9002).to_vec();
         // Free = 7.5e6, reserved = 2.5e6 (6 decimals -> total 10.0).
@@ -866,7 +869,8 @@ mod tests {
             .err()
             .unwrap();
         assert!(
-            err.message().contains("chain id 1 does not match primary chain id 143"),
+            err.message()
+                .contains("chain id 1 does not match primary chain id 143"),
             "{}",
             err.message()
         );

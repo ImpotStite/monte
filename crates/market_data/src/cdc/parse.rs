@@ -316,8 +316,8 @@ pub(crate) fn parse_message(text: &str) -> Result<ParsedMessage> {
             if env.id.is_some_and(|id| id > 0) {
                 return Ok(ParsedMessage::Control);
             }
-            let raw_trades: Vec<WsTrade> = serde_json::from_str(data_raw.get())
-                .context("failed to parse CDC trade data")?;
+            let raw_trades: Vec<WsTrade> =
+                serde_json::from_str(data_raw.get()).context("failed to parse CDC trade data")?;
             let mut trades = Vec::with_capacity(raw_trades.len());
             for tr in raw_trades {
                 let price = parse_decimal_f64("CDC", &tr.p, "trade.p")?;

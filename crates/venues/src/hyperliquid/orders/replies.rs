@@ -216,7 +216,9 @@ impl HyperliquidOrders {
                     let single = statuses[0];
                     self.apply_batch_statuses(&batch, now, events, |_| parse_raw_status(single))
                 } else if statuses.len() == requests {
-                    self.apply_batch_statuses(&batch, now, events, |i| parse_raw_status(statuses[i]))
+                    self.apply_batch_statuses(&batch, now, events, |i| {
+                        parse_raw_status(statuses[i])
+                    })
                 } else {
                     Err(fatal(format!(
                         "Hyperliquid replied with {} statuses for {} requests: {data}",

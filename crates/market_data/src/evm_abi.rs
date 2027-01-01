@@ -5,12 +5,12 @@
 //! Integer word decoders stay with each venue, as overflow handling differs by
 //! venue.
 
+use anyhow::{Context, Result, anyhow, bail};
+use apache_avro::{Decimal, types::Value};
 pub(crate) use monte_venues::evm::abi::abi_words;
 pub(crate) use monte_venues::evm::hex::{
     address_hex, hash_hex, parse_address, parse_hash32, parse_hex_bytes,
 };
-use anyhow::{Context, Result, anyhow, bail};
-use apache_avro::{Decimal, types::Value};
 use num_bigint::{BigInt, BigUint, Sign};
 use num_traits::{ToPrimitive, Zero};
 

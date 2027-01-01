@@ -23,8 +23,8 @@
 //!   venue pays a rebate.
 use super::decode::bytes as abi_bytes;
 use super::event_book::{fill_topic, integer, orders_topic};
-use monte_core::Side;
 use anyhow::{Context, Result, ensure};
+use monte_core::Side;
 use serde_json::Value;
 
 /// A decoded per-order lifecycle event from a single Crystal chain log entry.

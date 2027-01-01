@@ -97,8 +97,13 @@ pub(crate) fn post_json_rpc_with_timeout<T: for<'de> Deserialize<'de>>(
             status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS,
         ));
     }
-    let envelope: Envelope<T> = serde_json::from_str(&body)
-        .map_err(|e| error(format!("rpc {method} decode failed: {e}: {body}"), true, false))?;
+    let envelope: Envelope<T> = serde_json::from_str(&body).map_err(|e| {
+        error(
+            format!("rpc {method} decode failed: {e}: {body}"),
+            true,
+            false,
+        )
+    })?;
     if let Some(node_error) = envelope.error {
         return Err(RpcCallError {
             message: format!(

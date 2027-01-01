@@ -181,8 +181,14 @@ impl SuiAccountSigner {
 impl fmt::Debug for SuiAccountSigner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Ed25519(signer) => f.debug_tuple("SuiAccountSigner::Ed25519").field(signer).finish(),
-            Self::MlDsa65(signer) => f.debug_tuple("SuiAccountSigner::MlDsa65").field(signer).finish(),
+            Self::Ed25519(signer) => f
+                .debug_tuple("SuiAccountSigner::Ed25519")
+                .field(signer)
+                .finish(),
+            Self::MlDsa65(signer) => f
+                .debug_tuple("SuiAccountSigner::MlDsa65")
+                .field(signer)
+                .finish(),
             Self::HybridMultisig(signer) => f
                 .debug_tuple("SuiAccountSigner::HybridMultisig")
                 .field(signer)

@@ -202,16 +202,8 @@ mod tests {
                         ("key", Value::String("fair".to_owned())),
                     ],
                 ),
-                signal_config(
-                    "Constant:clock",
-                    "Constant",
-                    vec![("value", json!(1.0))],
-                ),
-                signal_config(
-                    "Constant:len",
-                    "Constant",
-                    vec![("value", json!(3.0))],
-                ),
+                signal_config("Constant:clock", "Constant", vec![("value", json!(1.0))]),
+                signal_config("Constant:len", "Constant", vec![("value", json!(3.0))]),
                 signal_config(
                     "Expression:doubled",
                     "Expression",
@@ -233,10 +225,7 @@ mod tests {
                     "LinearCombination:blend",
                     "LinearCombination",
                     vec![
-                        (
-                            "signals",
-                            json!(["Expression:doubled", "EMA:smoothed"]),
-                        ),
+                        ("signals", json!(["Expression:doubled", "EMA:smoothed"])),
                         ("weights", json!([0.5, 0.5])),
                     ],
                 ),

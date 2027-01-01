@@ -386,7 +386,10 @@ impl SignalFactory for BookActivityFactory {
         }
         let instrument = InstrumentId::from(instrument.trim());
         if !(1..=MAX_LEVELS).contains(&levels) {
-            return Err(invalid("levels", &format!("must be between 1 and {MAX_LEVELS}")));
+            return Err(invalid(
+                "levels",
+                &format!("must be between 1 and {MAX_LEVELS}"),
+            ));
         }
         let metric = match config
             .params
@@ -516,7 +519,9 @@ impl Signal for Output {
         ctx: &SignalContext,
         event: &FeedMultiLevelBookUpdate,
     ) -> SignalUpdate {
-        self.apply(ctx, |b| b.update(event.feed, None, &event.updates, event.is_snapshot, None))
+        self.apply(ctx, |b| {
+            b.update(event.feed, None, &event.updates, event.is_snapshot, None)
+        })
     }
 
     fn on_trade_update(&mut self, ctx: &SignalContext, event: &FeedTradeUpdate) -> SignalUpdate {

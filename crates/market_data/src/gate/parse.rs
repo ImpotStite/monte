@@ -2,9 +2,7 @@
 //! `futures.obu`, `spot.trades`, `futures.trades`).
 
 use crate::level_events::Level;
-use crate::recorder_common::{
-    WsLevel, parse_decimal_f64, raw_field, raw_str, timestamp_ms_to_ns,
-};
+use crate::recorder_common::{WsLevel, parse_decimal_f64, raw_field, raw_str, timestamp_ms_to_ns};
 use crate::sequenced_obu::{ObuUpdate, ParsedMessage, ParsedTrade};
 use anyhow::{Context, Result, anyhow, bail};
 use monte_core::Side;
@@ -336,8 +334,20 @@ mod tests {
         assert_eq!(obu.last_seq, 42499527040);
         assert_eq!(obu.timestamp_ns, 1_796_596_669_151_192_000);
         assert_eq!(obu.event_timestamp_ns, None);
-        assert_eq!(obu.bids, vec![Level { price: 45818.8, size: 0.0071 }]);
-        assert_eq!(obu.asks, vec![Level { price: 45819.0, size: 0.25 }]);
+        assert_eq!(
+            obu.bids,
+            vec![Level {
+                price: 45818.8,
+                size: 0.0071
+            }]
+        );
+        assert_eq!(
+            obu.asks,
+            vec![Level {
+                price: 45819.0,
+                size: 0.25
+            }]
+        );
     }
 
     #[test]
@@ -368,7 +378,10 @@ mod tests {
         assert_eq!(trades[0].size, 0.485337);
         assert_eq!(trades[0].trade_id, "239102381");
         assert_eq!(trades[0].timestamp_ns, 1_796_596_669_369_134_000);
-        assert_eq!(trades[0].event_timestamp_ns, Some(1_796_596_669_369_480_000));
+        assert_eq!(
+            trades[0].event_timestamp_ns,
+            Some(1_796_596_669_369_480_000)
+        );
 
         let futures_raw = r#"{"time":1796596674,"time_ms":1796596674074,"time_us":1796596674074312,"channel":"futures.trades","event":"update","result":[{"id":925559321,"size":-16,"create_time":1796596674,"create_time_ms":1796596674073,"price":"45775.4","contract":"BTC_USDT","create_time_us":1796596674073966},{"id":925559322,"size":4,"create_time":1796596674,"create_time_ms":1796596674074,"price":"45775.5","contract":"BTC_USDT"}]}"#;
         let ParsedMessage::Trades(trades) = parse_message(futures_raw).unwrap() else {
@@ -378,11 +391,17 @@ mod tests {
         assert_eq!(trades[0].side, Side::Sell);
         assert_eq!(trades[0].size, 16.0);
         assert_eq!(trades[0].timestamp_ns, 1_796_596_674_073_966_000);
-        assert_eq!(trades[0].event_timestamp_ns, Some(1_796_596_674_074_312_000));
+        assert_eq!(
+            trades[0].event_timestamp_ns,
+            Some(1_796_596_674_074_312_000)
+        );
         assert_eq!(trades[1].side, Side::Buy);
         assert_eq!(trades[1].size, 4.0);
         assert_eq!(trades[1].timestamp_ns, 1_796_596_674_074_000_000);
-        assert_eq!(trades[1].event_timestamp_ns, Some(1_796_596_674_074_312_000));
+        assert_eq!(
+            trades[1].event_timestamp_ns,
+            Some(1_796_596_674_074_312_000)
+        );
     }
 
     #[test]
@@ -403,6 +422,9 @@ mod tests {
     #[test]
     fn detects_venue_error_frame() {
         let err_raw = r#"{"channel":"spot.obu","event":"subscribe","error":{"code":2,"message":"invalid pair"}}"#;
-        assert!(matches!(parse_message(err_raw).unwrap(), ParsedMessage::Error(_)));
+        assert!(matches!(
+            parse_message(err_raw).unwrap(),
+            ParsedMessage::Error(_)
+        ));
     }
 }

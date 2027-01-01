@@ -470,7 +470,11 @@ fn unchanged_index_calls_are_archived_from_maturity_on() {
         index_log(py_index + 5, 2),
     ];
     for (timestamp_s, expected) in [(EXPIRY - 1, 1), (EXPIRY, 2), (EXPIRY + 551, 2)] {
-        let book = PendlePoolBook::new(market.book_market(), sample_state(), timestamp_s * 1_000_000_000);
+        let book = PendlePoolBook::new(
+            market.book_market(),
+            sample_state(),
+            timestamp_s * 1_000_000_000,
+        );
         let mut state = PendleStates::new(vec![book]);
         let at = BlockRef {
             number: 1,
@@ -1337,7 +1341,10 @@ async fn resolve_entries_accepts_multiple_official_factories_on_ethereum_and_enf
     let usde_b = parse_address(USDE).unwrap();
 
     // Register market_v6 under Ethereum's V6 factory and market_v1 under Ethereum's V1 factory.
-    for (mkt, factory) in [(market_v6, ETHEREUM_MARKET_FACTORY), (market_v1, v1_factory)] {
+    for (mkt, factory) in [
+        (market_v6, ETHEREUM_MARKET_FACTORY),
+        (market_v1, v1_factory),
+    ] {
         let mkt_b = parse_address(mkt).unwrap();
         chain.view(
             factory,

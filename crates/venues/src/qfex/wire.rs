@@ -232,7 +232,11 @@ pub fn unix_secs_to_ns(secs: Option<f64>) -> Option<Timestamp> {
     Some(ns as Timestamp)
 }
 
-pub(super) fn stamped_event(venue_ts: Option<Timestamp>, local_ts: Timestamp, mut event: OrderEvent) -> VenueEvent {
+pub(super) fn stamped_event(
+    venue_ts: Option<Timestamp>,
+    local_ts: Timestamp,
+    mut event: OrderEvent,
+) -> VenueEvent {
     match venue_ts {
         Some(ts) => {
             event.set_timestamp(ts);
@@ -298,7 +302,6 @@ pub fn classify_err_response(err: &QfexErrResponse) -> RejectReason {
         _ => RejectReason::VenueError(text),
     }
 }
-
 
 pub(super) fn side_to_wire(side: Side) -> &'static str {
     match side {

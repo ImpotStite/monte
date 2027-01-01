@@ -142,24 +142,30 @@ fn resolve(
         .with_context(|| format!("holder_rewards.{id} is not a Pendle PT or YT"))?;
     rewards
         .iter()
-        .map(|&RewardSpec { apr, start_ns, end_ns }| {
-            ensure!(
-                (0.0..=1.0).contains(&apr),
-                "holder_rewards.{id}: apr must be a fraction of the token's face value, \
-                 from 0 to 1 (0.04 is 4%), not {apr}"
-            );
-            if let (Some(from), Some(to)) = (start_ns, end_ns) {
+        .map(
+            |&RewardSpec {
+                 apr,
+                 start_ns,
+                 end_ns,
+             }| {
                 ensure!(
-                    from < to,
-                    "holder_rewards.{id}: start_ns must be less than end_ns"
+                    (0.0..=1.0).contains(&apr),
+                    "holder_rewards.{id}: apr must be a fraction of the token's face value, \
+                 from 0 to 1 (0.04 is 4%), not {apr}"
                 );
-            }
-            Ok(Reward {
-                apr,
-                start: start_ns.unwrap_or(start).max(start),
-                end: end_ns.unwrap_or(end).min(end).min(maturity),
-            })
-        })
+                if let (Some(from), Some(to)) = (start_ns, end_ns) {
+                    ensure!(
+                        from < to,
+                        "holder_rewards.{id}: start_ns must be less than end_ns"
+                    );
+                }
+                Ok(Reward {
+                    apr,
+                    start: start_ns.unwrap_or(start).max(start),
+                    end: end_ns.unwrap_or(end).min(end).min(maturity),
+                })
+            },
+        )
         .collect()
 }
 

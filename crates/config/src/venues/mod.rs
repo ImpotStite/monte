@@ -15,8 +15,8 @@ pub(crate) mod kraken;
 pub(crate) mod kuru;
 pub(crate) mod lighter;
 pub(crate) mod okx;
-pub(crate) mod polymarket;
 mod ondo;
+pub(crate) mod polymarket;
 pub(crate) mod qfex;
 pub(crate) mod travix;
 
@@ -48,9 +48,7 @@ pub use crystal::{CrystalNetworkConfig, CrystalVenueConfig};
 pub use extended::{DEFAULT_EXTENDED_API_KEY_ENV, ExtendedNetworkConfig, ExtendedVenueConfig};
 pub use hellotrade::{HelloTradeNetworkConfig, HelloTradeVenueConfig};
 pub use hyperliquid::{HyperliquidNetworkConfig, HyperliquidVenueConfig};
-pub use kalshi::{
-    DEFAULT_KALSHI_API_KEY_ENV, DEFAULT_KALSHI_PRIVATE_KEY_ENV, KalshiVenueConfig,
-};
+pub use kalshi::{DEFAULT_KALSHI_API_KEY_ENV, DEFAULT_KALSHI_PRIVATE_KEY_ENV, KalshiVenueConfig};
 pub use kraken::{DEFAULT_KRAKEN_API_KEY_ENV, KrakenVenueConfig};
 pub use kuru::KuruVenueConfig;
 pub use lighter::{LighterApiKey, LighterKeyRole, LighterNetworkConfig, LighterVenueConfig};
@@ -58,11 +56,11 @@ pub use okx::{
     DEFAULT_OKX_API_KEY_ENV, DEFAULT_OKX_API_PASSPHRASE_ENV, DEFAULT_OKX_API_SECRET_ENV,
     OkxNetworkConfig, OkxVenueConfig,
 };
+pub use ondo::OndoVenueConfig;
 pub use polymarket::{
     DEFAULT_POLYMARKET_API_KEY_ENV, DEFAULT_POLYMARKET_API_PASSPHRASE_ENV,
     DEFAULT_POLYMARKET_API_SECRET_ENV, PolymarketNetworkConfig, PolymarketSignatureTypeConfig,
     PolymarketVenueConfig,
 };
-pub use ondo::OndoVenueConfig;
 pub use qfex::{DEFAULT_QFEX_API_KEY_ENV, DEFAULT_QFEX_API_SECRET_ENV, QfexVenueConfig};
 pub use travix::{TravixNetworkConfig, TravixVenueConfig};

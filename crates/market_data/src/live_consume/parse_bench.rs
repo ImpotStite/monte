@@ -89,7 +89,10 @@ fn trades_with_deltas(form: &str, trades: usize, deltas: usize) -> Vec<u8> {
     };
     encode_envelope(
         LiveEnvelopeMeta::new("bybit", "BTCUSDTP", 7, "session-1", venue_ns, received_ns),
-        (0..trades).map(|_| trade()).chain((0..deltas).map(delta)).collect(),
+        (0..trades)
+            .map(|_| trade())
+            .chain((0..deltas).map(delta))
+            .collect(),
     )
 }
 

@@ -3,11 +3,11 @@ pub use crate::aftermath_perps::{
     AftermathPerpsTradeOrderUpdate, AftermathPerpsUnheldOrderFillUpdate,
 };
 pub use crate::source_exchange::SourceExchange;
-use monte_core::{InstrumentId, Side, Timestamp};
 use crate::{
     BookCurves, BookUpdate, CrossingEvidence, FeedBookLevel, MultiLevelBookUpdate, OrderBookUpdate,
     ScalarUpdate, TradeUpdate,
 };
+use monte_core::{InstrumentId, Side, Timestamp};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1235,7 +1235,10 @@ impl MarketDataPacket {
     /// Filter updates in place, preserving [`Self::archived_trigger`] and
     /// reusing the existing vector allocation. Returns `None` if no updates
     /// remain.
-    pub fn retain_updates(mut self, mut keep: impl FnMut(&MarketDataUpdate) -> bool) -> Option<Self> {
+    pub fn retain_updates(
+        mut self,
+        mut keep: impl FnMut(&MarketDataUpdate) -> bool,
+    ) -> Option<Self> {
         self.updates.retain(|update| keep(update));
         (!self.updates.is_empty()).then_some(self)
     }

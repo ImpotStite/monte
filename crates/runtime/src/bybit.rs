@@ -13,9 +13,7 @@ pub use crate::order_rules::bybit_order_rules;
 use crate::worker_venue::{WorkerLiveExecutionVenue, guard};
 use monte_config::{BybitCategoryConfig, BybitNetworkConfig, BybitVenueConfig, VenueConfig};
 use monte_strategy::OrderSizeRules;
-use monte_venues::bybit::{
-    BybitLiveConfig, BybitNetwork, Category, connect_bybit_live_venue,
-};
+use monte_venues::bybit::{BybitLiveConfig, BybitNetwork, Category, connect_bybit_live_venue};
 use monte_venues::strategy_key;
 use std::time::Duration;
 
@@ -79,12 +77,9 @@ pub fn build_bybit_live_venue(
     // strategy on the same key or subaccount fails before touching resting
     // orders or leverage.
     crate::wallet_lock::claim_bybit_api_key(&api_key)?;
-    let uid = monte_venues::bybit::query_api_uid_blocking(
-        network.rest_url(),
-        &api_key,
-        &api_secret,
-    )
-    .map_err(venue_error)?;
+    let uid =
+        monte_venues::bybit::query_api_uid_blocking(network.rest_url(), &api_key, &api_secret)
+            .map_err(venue_error)?;
     crate::wallet_lock::claim_bybit_account(&uid)?;
 
     let (live, startup) = connect_bybit_live_venue(BybitLiveConfig {

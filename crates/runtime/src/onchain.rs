@@ -35,9 +35,8 @@ impl OnchainSecrets {
         Self::claim_with_rpc(
             venue,
             key_env,
-            fees::rpc_url_from_env().map_err(|error| {
-                RuntimeBuildError::Venue(format!("{venue}: {error}"))
-            })?,
+            fees::rpc_url_from_env()
+                .map_err(|error| RuntimeBuildError::Venue(format!("{venue}: {error}")))?,
         )
     }
 

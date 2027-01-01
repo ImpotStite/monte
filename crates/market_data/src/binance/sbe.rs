@@ -264,19 +264,7 @@ fn us_to_ns(us: i64) -> Result<i64> {
 /// Convert an SBE `(mantissa, exponent)` decimal to `f64`.
 fn scale_decimal(mantissa: i64, exponent: i8) -> f64 {
     const POW10: [f64; 13] = [
-        1.0,
-        1e1,
-        1e2,
-        1e3,
-        1e4,
-        1e5,
-        1e6,
-        1e7,
-        1e8,
-        1e9,
-        1e10,
-        1e11,
-        1e12,
+        1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12,
     ];
     let m = mantissa as f64;
     if exponent == 0 {

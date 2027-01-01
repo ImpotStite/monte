@@ -239,7 +239,11 @@ fn clock_samples_of_adjoining_runs_match_one_run() {
     let (boundary, end) = ("2026-12-04T15:00:00Z", "2026-12-04T15:01:00Z");
     let whole = run(init, start, end);
     assert_eq!(whole.len(), 120);
-    assert!(whole.iter().all(|row| !row.contains(",,") && !row.ends_with(',')));
+    assert!(
+        whole
+            .iter()
+            .all(|row| !row.contains(",,") && !row.ends_with(','))
+    );
 
     let earlier = run(init, start, boundary);
     assert_eq!(earlier, whole[..60]);
@@ -322,7 +326,10 @@ fn custom_signal_runs_through_signal_sampling_with_custom_registry() {
     run.write_samples(&mut out).unwrap();
     let csv = String::from_utf8(out).unwrap();
     let lines: Vec<&str> = csv.lines().collect();
-    assert_eq!(lines[0], "timestamp,ClockSampler:1s,CustomFixed:0123456789abcdef");
+    assert_eq!(
+        lines[0],
+        "timestamp,ClockSampler:1s,CustomFixed:0123456789abcdef"
+    );
     assert_eq!(lines.len(), 3);
     assert!(lines[1..].iter().all(|line| line.ends_with(",7.5")));
 }
@@ -376,11 +383,12 @@ fn signal_sampling_applies_feed_settings_policy_overrides() {
     assert_eq!(run.market_data.feeds[&btc].buy_book().levels().len(), 30);
 
     // trades_lead_the_book: false leaves best ask untouched on a buy trade.
-    run.market_data.on_trade_update(
-        btc.clone(),
-        TradeUpdate::new(300, Side::Buy, 100.1, 4.0),
+    run.market_data
+        .on_trade_update(btc.clone(), TradeUpdate::new(300, Side::Buy, 100.1, 4.0));
+    assert_eq!(
+        run.market_data.feeds[&btc].best_ask().unwrap().quantity,
+        10.0
     );
-    assert_eq!(run.market_data.feeds[&btc].best_ask().unwrap().quantity, 10.0);
 }
 
 #[test]

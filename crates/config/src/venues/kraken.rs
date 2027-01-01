@@ -58,16 +58,8 @@ impl KrakenVenueConfig {
     }
 }
 
-pub(crate) fn validate_kraken_venue(
-    venue: &KrakenVenueConfig,
-    errors: &mut Vec<ValidationError>,
-) {
-    validate_venue_instrument(
-        venue.instrument.as_ref(),
-        "KRAKEN.",
-        "Kraken",
-        errors,
-    );
+pub(crate) fn validate_kraken_venue(venue: &KrakenVenueConfig, errors: &mut Vec<ValidationError>) {
+    validate_venue_instrument(venue.instrument.as_ref(), "KRAKEN.", "Kraken", errors);
     validate_positive_option(venue.tick_size, "venue.tick_size", errors);
     validate_required_string_option(venue.native_id.as_deref(), "venue.native_id", errors);
     if venue.is_perp() {

@@ -208,7 +208,9 @@ impl BackfillApp {
                     }
                     if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
                         if attempt == MAX_DOWNLOAD_ATTEMPTS {
-                            bail!("Tardis dataset {url} failed with HTTP {status} after {attempt} attempts");
+                            bail!(
+                                "Tardis dataset {url} failed with HTTP {status} after {attempt} attempts"
+                            );
                         }
                         tokio::time::sleep(backoff).await;
                         backoff = (backoff * 2).min(Duration::from_secs(16));
@@ -310,7 +312,8 @@ impl MarketBackfillState {
         writer: &mut RotatingAvroWriter,
     ) -> Result<()> {
         let mut next_l2 = l2.next_batch()?;
-        let mut next_trade = next_trade_in_window(&mut trades, self.write_start_ns, self.write_end_ns)?;
+        let mut next_trade =
+            next_trade_in_window(&mut trades, self.write_start_ns, self.write_end_ns)?;
         let mut next_bbo = next_bbo_in_window(&mut bbo, self.write_start_ns, self.write_end_ns)?;
 
         loop {
@@ -332,21 +335,16 @@ impl MarketBackfillState {
                 }
                 Some(StreamPick::Bbo) => {
                     let event = next_bbo.take().expect("Bbo present");
-                    next_bbo = next_bbo_in_window(&mut bbo, self.write_start_ns, self.write_end_ns)?;
-                    self.maybe_emit_seed_or_periodic_snapshot(
-                        event.received_timestamp_ns,
-                        writer,
-                    )?;
+                    next_bbo =
+                        next_bbo_in_window(&mut bbo, self.write_start_ns, self.write_end_ns)?;
+                    self.maybe_emit_seed_or_periodic_snapshot(event.received_timestamp_ns, writer)?;
                     self.write_event(&event, writer)?;
                 }
                 Some(StreamPick::Trade) => {
                     let event = next_trade.take().expect("Trade present");
                     next_trade =
                         next_trade_in_window(&mut trades, self.write_start_ns, self.write_end_ns)?;
-                    self.maybe_emit_seed_or_periodic_snapshot(
-                        event.received_timestamp_ns,
-                        writer,
-                    )?;
+                    self.maybe_emit_seed_or_periodic_snapshot(event.received_timestamp_ns, writer)?;
                     self.write_event(&event, writer)?;
                 }
             }
@@ -354,17 +352,10 @@ impl MarketBackfillState {
         Ok(())
     }
 
-    fn handle_l2_batch(
-        &mut self,
-        batch: L2Batch,
-        writer: &mut RotatingAvroWriter,
-    ) -> Result<()> {
+    fn handle_l2_batch(&mut self, batch: L2Batch, writer: &mut RotatingAvroWriter) -> Result<()> {
         if batch.is_snapshot {
             if batch.received_timestamp_ns > self.write_start_ns {
-                self.maybe_emit_seed_or_periodic_snapshot(
-                    batch.received_timestamp_ns - 1,
-                    writer,
-                )?;
+                self.maybe_emit_seed_or_periodic_snapshot(batch.received_timestamp_ns - 1, writer)?;
             }
             self.book.reset(&batch.bids, &batch.asks);
             self.book_seeded = true;
@@ -527,7 +518,12 @@ fn pick_next(
 
     if let Some(b) = l2 {
         let rank = if b.is_snapshot { 0 } else { 1 };
-        let key = (b.received_timestamp_ns, b.timestamp_ns, rank, StreamPick::L2);
+        let key = (
+            b.received_timestamp_ns,
+            b.timestamp_ns,
+            rank,
+            StreamPick::L2,
+        );
         best = Some(key);
     }
     if let Some(e) = bbo {
@@ -636,7 +632,13 @@ impl TempDayDir {
         let safe_symbol: String = market
             .tardis_symbol
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let path = std::env::temp_dir().join(format!(
             "monte-tardis-{}-{}-{}-{}-{}",

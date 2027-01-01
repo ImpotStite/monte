@@ -471,7 +471,8 @@ mod tests {
                         server_requests.fetch_add(1, Ordering::SeqCst);
                         let mut buf = [0u8; 1024];
                         let _ = stream.read(&mut buf);
-                        let body = r#"{"jsonrpc":"2.0","id":1,"result":{"error":"PostOnlyError()"}}"#;
+                        let body =
+                            r#"{"jsonrpc":"2.0","id":1,"result":{"error":"PostOnlyError()"}}"#;
                         let response = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()

@@ -73,6 +73,9 @@ mod tests {
 
     #[test]
     fn a_tenth_of_a_large_limit_is_kept_back() {
-        assert_eq!(RequestBudget::new(DEFAULT_REQUESTS_PER_MINUTE).for_orders, 900);
+        assert_eq!(
+            RequestBudget::new(DEFAULT_REQUESTS_PER_MINUTE).for_orders,
+            900
+        );
     }
 }

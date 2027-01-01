@@ -22,9 +22,9 @@ mod rest;
 mod signing;
 mod units;
 
+pub use crate::signing::api_key_fingerprint;
 pub use live::{KrakenLiveConfig, connect_kraken_live_venue};
 pub use rest::{account_fingerprint, read_balances_blocking};
-pub use crate::signing::api_key_fingerprint;
 pub use signing::KrakenCredentials;
 
 use serde::{Deserialize, Serialize};

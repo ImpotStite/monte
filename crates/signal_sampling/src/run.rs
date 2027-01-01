@@ -1,12 +1,15 @@
 #[cfg(feature = "profiling")]
 use crate::profile::profiling_enabled_from_env;
 use crate::{
-    process::{SampleSink, SampleTableHandler, SignalSamplingProcess, sampling_event_loop_clock_config},
+    process::{
+        SampleSink, SampleTableHandler, SignalSamplingProcess, sampling_event_loop_clock_config,
+    },
     util::{
         feed_instruments_from_config, feed_sources_from_settings, init_ns_from_config,
         required_timestamp_ns,
     },
 };
+use anyhow::{Result, bail};
 use monte_config::SignalSamplingConfig;
 use monte_core::Timestamp;
 use monte_engine::{MarketDataEngine, VenueEventLoop};
@@ -14,10 +17,9 @@ use monte_market_data::replay::{
     CONTINUOUS_REPLAY_WINDOW_NS, HistoricalMarketDataReader, HistoricalReplayRun,
 };
 use monte_signals::SignalRegistry;
-use anyhow::{Result, bail};
+use std::path::PathBuf;
 #[cfg(feature = "profiling")]
 use std::time::Instant;
-use std::path::PathBuf;
 
 #[path = "shared.rs"]
 pub(crate) mod shared;

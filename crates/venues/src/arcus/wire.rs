@@ -103,7 +103,10 @@ impl OrderRow {
     }
 
     pub(super) fn reject_reason(&self) -> RejectReason {
-        let raw = self.rejection_reason.as_deref().unwrap_or("no reason given");
+        let raw = self
+            .rejection_reason
+            .as_deref()
+            .unwrap_or("no reason given");
         match raw {
             "POST_ONLY_WOULD_CROSS" => RejectReason::PostOnlyWouldCross(raw.to_owned()),
             "TOO_MANY_CLIENT_IDS" | "OPEN_ORDER_CAP_EXCEEDED" => {
@@ -147,7 +150,9 @@ impl FillRow {
         match self.side.as_str() {
             "BUY" => Ok(Side::Buy),
             "SELL" => Ok(Side::Sell),
-            other => Err(ExecutionError::new(format!("unknown Arcus fill side {other}"))),
+            other => Err(ExecutionError::new(format!(
+                "unknown Arcus fill side {other}"
+            ))),
         }
     }
 
@@ -260,7 +265,10 @@ pub(super) fn answer(status: u16, error: ApiError, order_id: Option<String>) -> 
                 Some("account_empty" | "account_partial") => ThrottleScope::Pool,
                 _ => ThrottleScope::Ip,
             },
-            error.retry_after_ms.map_or(DEFAULT_THROTTLE, Duration::from_millis).min(MAX_THROTTLE),
+            error
+                .retry_after_ms
+                .map_or(DEFAULT_THROTTLE, Duration::from_millis)
+                .min(MAX_THROTTLE),
             RejectReason::RateLimited(text),
         ),
         // The gateway says so when it could not reach the matching engine.
@@ -277,7 +285,9 @@ fn refusal(error: &ApiError, text: String) -> RejectReason {
     let about = error.message.to_ascii_lowercase();
     match error.error_type.as_str() {
         "OrderSizeTooLarge" => RejectReason::InvalidSize(text),
-        "OracleDeviation" | "MarketPriceSlippageToleranceTooHigh" => RejectReason::InvalidPrice(text),
+        "OracleDeviation" | "MarketPriceSlippageToleranceTooHigh" => {
+            RejectReason::InvalidPrice(text)
+        }
         "Tick" if about.contains("price") => RejectReason::InvalidPrice(text),
         "Tick" => RejectReason::InvalidSize(text),
         _ if about.contains("notional") => RejectReason::BelowMinimumValue(text),
@@ -291,13 +301,18 @@ fn refusal(error: &ApiError, text: String) -> RejectReason {
 /// One message from the trading WebSocket.
 #[derive(Debug)]
 pub(super) enum Update {
-    Connected { session_id: String },
+    Connected {
+        session_id: String,
+    },
     Subscribed(Channel),
     /// One order report.
     Order(Box<OrderRow>),
     Fills(Vec<FillRow>),
     Funding(Vec<FundingRow>),
-    Reply { id: u64, answer: Answer },
+    Reply {
+        id: u64,
+        answer: Answer,
+    },
     /// An `error` frame. It names no request.
     Error(String),
     Ignored,
@@ -360,7 +375,9 @@ pub(super) fn parse(text: &str) -> Result<Vec<Update>, ExecutionError> {
             .and_then(|result| serde_json::from_str::<Ack>(result.get()).ok())
             .and_then(|ack| ack.order_id)
             .filter(|id| !id.is_empty());
-        let status = frame.status.ok_or_else(|| malformed("reply", "no status"))?;
+        let status = frame
+            .status
+            .ok_or_else(|| malformed("reply", "no status"))?;
         let answer = answer(status, frame.error.unwrap_or_default(), order_id);
         return Ok(vec![Update::Reply { id, answer }]);
     }
@@ -546,19 +563,44 @@ mod tests {
         // Seen on testnet 2026-12-28: a missed IOC is CANCELED, and a crossing
         // post-only order or an unfunded take is REJECTED.
         assert_eq!(read("CANCELED", None, "0", true, false), Outcome::Closed);
-        for reason in ["POST_ONLY_WOULD_CROSS", "UNDERCOLLATERALIZED", "FOK_FAILED", "SELF_TRADE"] {
-            assert_eq!(read("REJECTED", Some(reason), "0", false, false), Outcome::Rejected);
+        for reason in [
+            "POST_ONLY_WOULD_CROSS",
+            "UNDERCOLLATERALIZED",
+            "FOK_FAILED",
+            "SELF_TRADE",
+        ] {
+            assert_eq!(
+                read("REJECTED", Some(reason), "0", false, false),
+                Outcome::Rejected
+            );
         }
         // Not rejections of the order, whatever the venue calls them.
-        assert_eq!(read("REJECTED", Some("EXPIRED"), "0", false, false), Outcome::Closed);
-        assert_eq!(read("REJECTED", Some("IOC_CANCELED"), "0", true, false), Outcome::Closed);
-        assert_eq!(read("REJECTED", Some("SELF_TRADE"), "0.01", false, false), Outcome::Closed);
-        assert_eq!(read("REJECTED", Some("SELF_TRADE"), "0", false, true), Outcome::Closed);
+        assert_eq!(
+            read("REJECTED", Some("EXPIRED"), "0", false, false),
+            Outcome::Closed
+        );
+        assert_eq!(
+            read("REJECTED", Some("IOC_CANCELED"), "0", true, false),
+            Outcome::Closed
+        );
+        assert_eq!(
+            read("REJECTED", Some("SELF_TRADE"), "0.01", false, false),
+            Outcome::Closed
+        );
+        assert_eq!(
+            read("REJECTED", Some("SELF_TRADE"), "0", false, true),
+            Outcome::Closed
+        );
         for fatal in ["LIQUIDATED", "ADL", "UNTRIGGERED", "NEW_STATUS"] {
-            assert!(row(fatal, None, "0").outcome(false, true).is_err(), "{fatal}");
+            assert!(
+                row(fatal, None, "0").outcome(false, true).is_err(),
+                "{fatal}"
+            );
         }
         assert!(
-            row("REJECTED", Some("DUPLICATE_CLIENT_ID"), "0").outcome(false, false).is_err()
+            row("REJECTED", Some("DUPLICATE_CLIENT_ID"), "0")
+                .outcome(false, false)
+                .is_err()
         );
         let mut modified = row("CANCELED", None, "0");
         modified.cancel_reason = Some("MODIFY_CANCELED".into());
@@ -577,23 +619,33 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert!(matches!(
-            refused(r#"{"method": "placeOrder", "id": 1, "status": 400, "error": {"type": "APIError", "message": "validation error on field 'quantity': order notional (quantity × price) must be at least $5", "errorSource": "Order", "errorType": "InvalidField"}}"#),
+            refused(
+                r#"{"method": "placeOrder", "id": 1, "status": 400, "error": {"type": "APIError", "message": "validation error on field 'quantity': order notional (quantity × price) must be at least $5", "errorSource": "Order", "errorType": "InvalidField"}}"#
+            ),
             RejectReason::BelowMinimumValue(_)
         ));
         assert!(matches!(
-            refused(r#"{"method": "placeOrder", "id": 2, "status": 400, "error": {"type": "APIError", "message": "Price must be divisible by tick size.", "errorSource": "Order", "errorType": "Tick"}}"#),
+            refused(
+                r#"{"method": "placeOrder", "id": 2, "status": 400, "error": {"type": "APIError", "message": "Price must be divisible by tick size.", "errorSource": "Order", "errorType": "Tick"}}"#
+            ),
             RejectReason::InvalidPrice(_)
         ));
         assert!(matches!(
-            refused(r#"{"method": "placeOrder", "id": 3, "status": 400, "error": {"type": "APIError", "message": "Order price is too far from the oracle price for BTC-USD.", "errorSource": "Order", "errorType": "OracleDeviation"}}"#),
+            refused(
+                r#"{"method": "placeOrder", "id": 3, "status": 400, "error": {"type": "APIError", "message": "Order price is too far from the oracle price for BTC-USD.", "errorSource": "Order", "errorType": "OracleDeviation"}}"#
+            ),
             RejectReason::InvalidPrice(_)
         ));
         assert!(matches!(
-            refused(r#"{"method": "placeOrder", "id": 4, "status": 400, "error": {"type": "APIError", "message": "validation error on field 'quantity': order quantity exceeds market max order size of 10000", "errorSource": "Order", "errorType": "OrderSizeTooLarge"}}"#),
+            refused(
+                r#"{"method": "placeOrder", "id": 4, "status": 400, "error": {"type": "APIError", "message": "validation error on field 'quantity': order quantity exceeds market max order size of 10000", "errorSource": "Order", "errorType": "OrderSizeTooLarge"}}"#
+            ),
             RejectReason::InvalidSize(_)
         ));
         assert_eq!(
-            reply(r#"{"method": "placeOrder", "id": 5, "status": 202, "rateLimit": {"pool": "order", "remaining": 19970}, "result": {"type": "LIMIT", "status": "ACK", "orderId": "0113a6086e9445a5", "clientId": "k1", "marketId": 1}}"#),
+            reply(
+                r#"{"method": "placeOrder", "id": 5, "status": 202, "rateLimit": {"pool": "order", "remaining": 19970}, "result": {"type": "LIMIT", "status": "ACK", "orderId": "0113a6086e9445a5", "clientId": "k1", "marketId": 1}}"#
+            ),
             (5, Answer::Acknowledged(Some("0113a6086e9445a5".into())))
         );
     }
@@ -621,7 +673,10 @@ mod tests {
             assert_eq!((got, wait), (scope, Duration::from_millis(850)));
         }
         let endless = answer(429, error("RateLimited", None, Some(u64::MAX)), None);
-        assert!(matches!(endless, Answer::Throttled(_, MAX_THROTTLE, _)), "{endless:?}");
+        assert!(
+            matches!(endless, Answer::Throttled(_, MAX_THROTTLE, _)),
+            "{endless:?}"
+        );
         assert!(matches!(
             answer(502, error("Transmission", None, None), None),
             Answer::Refused(RejectReason::NotSent(_))
@@ -632,11 +687,18 @@ mod tests {
         ));
         for (status, error_type) in [(500, "Internal"), (502, ""), (503, ""), (504, "")] {
             let answer = answer(status, error(error_type, None, None), None);
-            assert!(matches!(answer, Answer::Unknown(_)), "{status} {error_type}: {answer:?}");
+            assert!(
+                matches!(answer, Answer::Unknown(_)),
+                "{status} {error_type}: {answer:?}"
+            );
         }
         let rest: ApiError =
-            serde_json::from_str(r#"{"error":"rate limited","reason":"ip","retryAfterMs":40}"#).unwrap();
-        assert_eq!((rest.message.as_str(), rest.retry_after_ms), ("rate limited", Some(40)));
+            serde_json::from_str(r#"{"error":"rate limited","reason":"ip","retryAfterMs":40}"#)
+                .unwrap();
+        assert_eq!(
+            (rest.message.as_str(), rest.retry_after_ms),
+            ("rate limited", Some(40))
+        );
     }
 
     #[test]
@@ -647,30 +709,45 @@ mod tests {
             Update::Connected { session_id } if session_id == "ab"
         ));
         assert!(parse(r#"{"type":"connected","connection_id":"1"}"#).is_err());
-        let missed = one(r#"{"type": "channel_data", "channel": "orders", "id": "0xab", "accountIndex": 0, "contents": {"orderId": "0113a6086e9445a5", "marketId": 0, "marketDisplayName": "MARKET-0", "side": "BUY", "type": "LIMIT", "status": "REJECTED", "price": "0", "originalSize": "0", "filledSize": "0", "remainingSize": "0", "timeInForce": "GTC", "rejectionReason": "ORDER_NOT_FOUND", "state": "REJECTED", "createdAt": 1798420445039064, "updatedAt": 1798420445039064, "sequenceNumber": 41}}"#);
+        let missed = one(
+            r#"{"type": "channel_data", "channel": "orders", "id": "0xab", "accountIndex": 0, "contents": {"orderId": "0113a6086e9445a5", "marketId": 0, "marketDisplayName": "MARKET-0", "side": "BUY", "type": "LIMIT", "status": "REJECTED", "price": "0", "originalSize": "0", "filledSize": "0", "remainingSize": "0", "timeInForce": "GTC", "rejectionReason": "ORDER_NOT_FOUND", "state": "REJECTED", "createdAt": 1798420445039064, "updatedAt": 1798420445039064, "sequenceNumber": 41}}"#,
+        );
         assert!(matches!(missed, Update::Order(row) if row.is_missed_cancel()));
         // The documented fill, with the forced leg's marker.
         let fill = |extra: &str| {
-            format!(r#"{{"type":"channel_data","channel":"userFills","id":"0xab","accountIndex":0,"market":"BTC-USD","contents":{{"isSnapshot":false,"fills":[{{"tradeId":"18001653","orderId":"78ca798fe0ba44f6","marketId":1,"marketDisplayName":"BTC-USD","clientId":"c1","side":"SELL","originalSize":"0.01","size":"0.01","price":"50000.0","fee":"0","closedPnl":"0","role":"MAKER","remainingSize":"0","positionEffect":"OPEN_SHORT","createdAt":1712345679000000,"sequenceNumber":5001{extra}}}]}}}}"#)
+            format!(
+                r#"{{"type":"channel_data","channel":"userFills","id":"0xab","accountIndex":0,"market":"BTC-USD","contents":{{"isSnapshot":false,"fills":[{{"tradeId":"18001653","orderId":"78ca798fe0ba44f6","marketId":1,"marketDisplayName":"BTC-USD","clientId":"c1","side":"SELL","originalSize":"0.01","size":"0.01","price":"50000.0","fee":"0","closedPnl":"0","role":"MAKER","remainingSize":"0","positionEffect":"OPEN_SHORT","createdAt":1712345679000000,"sequenceNumber":5001{extra}}}]}}}}"#
+            )
         };
-        let Update::Fills(fills) = one(&fill("")) else { panic!() };
+        let Update::Fills(fills) = one(&fill("")) else {
+            panic!()
+        };
         fills[0].check_account(1).unwrap();
         assert!(fills[0].check_account(2).is_err(), "another market");
-        let Update::Fills(fills) =
-            one(&fill(r#","liquidation":{"method":"ADL","liquidatedUser":"0xab"}"#))
-        else {
+        let Update::Fills(fills) = one(&fill(
+            r#","liquidation":{"method":"ADL","liquidatedUser":"0xab"}"#,
+        )) else {
             panic!()
         };
         assert!(fills[0].check_account(1).is_err());
 
-        let Update::Funding(paid) = one(r#"{"type":"channel_data","channel":"funding","id":"0xab","accountIndex":0,"contents":{"marketId":1,"marketDisplayName":"BTC-USD","fundingRate":"0.00001234","size":"0.5","payment":"-3.21","time":1700003600000000}}"#) else {
+        let Update::Funding(paid) = one(
+            r#"{"type":"channel_data","channel":"funding","id":"0xab","accountIndex":0,"contents":{"marketId":1,"marketDisplayName":"BTC-USD","fundingRate":"0.00001234","size":"0.5","payment":"-3.21","time":1700003600000000}}"#,
+        ) else {
             panic!()
         };
-        assert_eq!((paid[0].payment.as_str(), paid[0].time), ("-3.21", 1_700_003_600_000_000));
+        assert_eq!(
+            (paid[0].payment.as_str(), paid[0].time),
+            ("-3.21", 1_700_003_600_000_000)
+        );
         let snapshot = parse(r#"{"type":"subscribed","channel":"funding","id":"0xab","accountIndex":0,"contents":{"isSnapshot":true,"fundingPayments":[]}}"#).unwrap();
-        assert!(matches!(&snapshot[..], [Update::Funding(rows), Update::Subscribed(Channel::Funding)] if rows.is_empty()));
+        assert!(
+            matches!(&snapshot[..], [Update::Funding(rows), Update::Subscribed(Channel::Funding)] if rows.is_empty())
+        );
         assert!(matches!(
-            one(r#"{"type": "error", "message": "\"id\" must be unique and strictly increasing per connection (got 1, last was 7)"}"#),
+            one(
+                r#"{"type": "error", "message": "\"id\" must be unique and strictly increasing per connection (got 1, last was 7)"}"#
+            ),
             Update::Error(_)
         ));
     }

@@ -8,13 +8,13 @@ use crate::test_env::{
     batched_socket, capturing_nats, frames, reconnect_books, reconnecting_socket, run_until_done,
     scripted_socket, segment_definition, segment_files, serve_json, with_recorder_env,
 };
+use futures_util::{SinkExt, StreamExt};
 use monte_core::{InstrumentId, Side};
 use monte_engine::{MarketDataUpdatePayload, PublicTradeUpdate, SnapshotUpdate};
 use monte_venues::gate;
 use serde_json::{Value as JsonValue, json};
 use std::sync::atomic::Ordering;
 use tokio::time::Duration;
-use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
 fn rest_response(target: &str) -> (u16, JsonValue) {
@@ -221,10 +221,7 @@ fn refuses_perp_missing_or_mismatched_in_instrument_metadata() {
         Some("perp"),
         |_| {
             let err = run_until_done(&runtime, run_from_env).expect_err("missing metadata");
-            assert!(
-                err.to_string().contains("GATE.NOTLISTEDUSDTP"),
-                "{err:#}"
-            );
+            assert!(err.to_string().contains("GATE.NOTLISTEDUSDTP"), "{err:#}");
         },
     );
 
@@ -237,10 +234,7 @@ fn refuses_perp_missing_or_mismatched_in_instrument_metadata() {
         Some("perp"),
         |_| {
             let err = run_until_done(&runtime, run_from_env).expect_err("mismatched metadata");
-            assert!(
-                err.to_string().contains("GATE.ETHUSDTP"),
-                "{err:#}"
-            );
+            assert!(err.to_string().contains("GATE.ETHUSDTP"), "{err:#}");
         },
     );
 }
@@ -339,7 +333,9 @@ fn records_and_replays_spot_and_perp_with_microsecond_venue_timestamps() {
                         apache_avro::types::Value::Union(0, _) => None,
                         apache_avro::types::Value::Union(1, inner) => match **inner {
                             apache_avro::types::Value::Long(v) => Some(v),
-                            ref other => panic!("unexpected eventTimestampNs union value: {other:?}"),
+                            ref other => {
+                                panic!("unexpected eventTimestampNs union value: {other:?}")
+                            }
                         },
                         other => panic!("unexpected eventTimestampNs value: {other:?}"),
                     }
@@ -590,8 +586,14 @@ fn sequence_gap_invalidates_book_and_resubscribes() {
 
             let resub_frames = runtime.block_on(resub_rx).unwrap();
             assert_eq!(resub_frames.len(), 2, "expected unsubscribe + subscribe");
-            assert!(resub_frames[0].contains("\"unsubscribe\""), "{resub_frames:?}");
-            assert!(resub_frames[1].contains("\"subscribe\""), "{resub_frames:?}");
+            assert!(
+                resub_frames[0].contains("\"unsubscribe\""),
+                "{resub_frames:?}"
+            );
+            assert!(
+                resub_frames[1].contains("\"subscribe\""),
+                "{resub_frames:?}"
+            );
 
             let replay = HistoricalMarketDataReader::new(Some(market_data)).unwrap();
             let packets = replay
@@ -622,7 +624,11 @@ fn sequence_gap_invalidates_book_and_resubscribes() {
                 .iter()
                 .filter(|u| matches!(u.payload, MarketDataUpdatePayload::Level(_)))
                 .collect();
-            assert_eq!(deltas.len(), 1, "gapped and unsynced incrementals must not be archived");
+            assert_eq!(
+                deltas.len(),
+                1,
+                "gapped and unsynced incrementals must not be archived"
+            );
 
             // Mid-recording replay seeding: start strictly after snap2's receive time
             // and verify seeds_from_snapshot rewinds to include snap2 before the delta.
@@ -790,9 +796,9 @@ fn records_and_replays_sbe_spot_and_perp() {
             let spot_inc = updates
                 .iter()
                 .find_map(|u| match &u.payload {
-                    MarketDataUpdatePayload::Level(
-                        monte_engine::LevelUpdate::BookUpdate(change),
-                    ) => Some((u.header.venue_timestamp_ns, change.price, change.qty_after)),
+                    MarketDataUpdatePayload::Level(monte_engine::LevelUpdate::BookUpdate(
+                        change,
+                    )) => Some((u.header.venue_timestamp_ns, change.price, change.qty_after)),
                     MarketDataUpdatePayload::Level(
                         monte_engine::LevelUpdate::MultiLevelBookUpdate(batch),
                     ) => Some((
@@ -926,9 +932,9 @@ fn records_and_replays_sbe_spot_and_perp() {
             let perp_inc = updates
                 .iter()
                 .find_map(|u| match &u.payload {
-                    MarketDataUpdatePayload::Level(
-                        monte_engine::LevelUpdate::BookUpdate(change),
-                    ) => Some((u.header.venue_timestamp_ns, change.price, change.qty_after)),
+                    MarketDataUpdatePayload::Level(monte_engine::LevelUpdate::BookUpdate(
+                        change,
+                    )) => Some((u.header.venue_timestamp_ns, change.price, change.qty_after)),
                     MarketDataUpdatePayload::Level(
                         monte_engine::LevelUpdate::MultiLevelBookUpdate(batch),
                     ) => Some((
@@ -987,7 +993,8 @@ fn read_event_timestamps(path: &std::path::Path) -> Vec<Option<i64>> {
 
 #[test]
 fn parse_binary_delegates_utf8_json_frames() {
-    let err_json = br#"{"channel":"spot.obu","event":"subscribe","error":{"code":2,"message":"bad pair"}}"#;
+    let err_json =
+        br#"{"channel":"spot.obu","event":"subscribe","error":{"code":2,"message":"bad pair"}}"#;
     assert!(matches!(
         GateVenue::parse_binary("spot", err_json).unwrap(),
         ParsedMessage::Error(_)

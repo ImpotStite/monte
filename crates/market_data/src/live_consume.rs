@@ -1,9 +1,9 @@
 use crate::live_publish::market_data_subject;
 use crate::nats_auth;
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use monte_core::{InstrumentId, Side, Timestamp};
 use monte_engine::{BookSnapshot, MarketDataPacket, MarketDataUpdate, SourceExchange};
 use monte_feed::{BookUpdate, FeedBookLevel, MultiLevelBookUpdate, ScalarUpdate, TradeUpdate};
-use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value as JsonValue;
@@ -219,14 +219,16 @@ impl NatsClient {
                 match connected {
                     Some(stream) => stream,
                     None => {
-                        return Err(last_err
-                            .map(anyhow::Error::from)
-                            .unwrap_or_else(|| anyhow!("resolved no socket addresses for {host}")))
+                        return Err(last_err.map(anyhow::Error::from).unwrap_or_else(|| {
+                            anyhow!("resolved no socket addresses for {host}")
+                        }))
                         .with_context(|| format!("failed to connect {host}"));
                     }
                 }
             }
-            None => TcpStream::connect(host).with_context(|| format!("failed to connect {host}"))?,
+            None => {
+                TcpStream::connect(host).with_context(|| format!("failed to connect {host}"))?
+            }
         };
         stream
             .set_nodelay(true)
@@ -930,7 +932,11 @@ pub(crate) fn parse_unscaled_market_data_envelope(
 }
 
 fn validate_unscaled(envelope: Option<ParsedEnvelope>) -> Result<Option<ParsedEnvelope>> {
-    if let Some(ParsedEnvelope { meta, packet: Some(packet) }) = &envelope {
+    if let Some(ParsedEnvelope {
+        meta,
+        packet: Some(packet),
+    }) = &envelope
+    {
         validate_archive_instrument(packet.updates(), &meta.instrument)?;
     }
     Ok(envelope)
@@ -938,7 +944,10 @@ fn validate_unscaled(envelope: Option<ParsedEnvelope>) -> Result<Option<ParsedEn
 
 // A native publisher may use a venue symbol as its envelope instrument.
 // External partitions, however, are keyed by the canonical instrument.
-fn validate_archive_instrument(updates: &[MarketDataUpdate], instrument: &InstrumentId) -> Result<()> {
+fn validate_archive_instrument(
+    updates: &[MarketDataUpdate],
+    instrument: &InstrumentId,
+) -> Result<()> {
     ensure!(
         updates.iter().all(|u| u.instrument() == instrument),
         "market data envelope for {instrument} contains updates for another instrument"
@@ -1086,11 +1095,19 @@ fn venue_envelope(
         return Ok(Some(ParsedEnvelope { meta, packet: None }));
     }
 
-    let parsed_updates = decode_wire_update_list(updates, &meta.instrument, timestamp_ns, envelope_source_sequence, venue_ts_ns)?;
+    let parsed_updates = decode_wire_update_list(
+        updates,
+        &meta.instrument,
+        timestamp_ns,
+        envelope_source_sequence,
+        venue_ts_ns,
+    )?;
     let packet = if let Some(first) = parsed_updates.first() {
         let first_ts = first.timestamp();
         anyhow::ensure!(
-            parsed_updates.iter().all(|update| update.timestamp() == first_ts),
+            parsed_updates
+                .iter()
+                .all(|update| update.timestamp() == first_ts),
             "market data envelope for {} mixes update timestamps",
             meta.instrument
         );
@@ -1571,10 +1588,7 @@ fn unix_time_ms() -> u64 {
 pub(crate) fn disable_loopback_busy_poll(stream: &TcpStream) {
     use std::os::fd::AsRawFd;
 
-    if !stream
-        .peer_addr()
-        .is_ok_and(|addr| addr.ip().is_loopback())
-    {
+    if !stream.peer_addr().is_ok_and(|addr| addr.ip().is_loopback()) {
         return;
     }
     let zero: libc::c_int = 0;
@@ -2411,9 +2425,7 @@ mod tests {
             }
             // Wait longer than client's 50ms io_timeout before sending a message.
             std::thread::sleep(Duration::from_millis(120));
-            stream
-                .write_all(b"MSG md.test 1 2\r\nok\r\n")
-                .unwrap();
+            stream.write_all(b"MSG md.test 1 2\r\nok\r\n").unwrap();
             stream.flush().unwrap();
         });
 
@@ -2439,7 +2451,9 @@ mod tests {
             "price": "NaN",
             "quantity": "1.0"
         });
-        assert!(parse_normalized_update(&trade_nan, InstrumentId::from("EXT_TEST.BTC"), 100).is_err());
+        assert!(
+            parse_normalized_update(&trade_nan, InstrumentId::from("EXT_TEST.BTC"), 100).is_err()
+        );
 
         let delta_inf = serde_json::json!({
             "type": "book_delta",
@@ -2448,7 +2462,9 @@ mod tests {
             "qty_before": "inf",
             "qty_after": "2.0"
         });
-        assert!(parse_normalized_update(&delta_inf, InstrumentId::from("EXT_TEST.BTC"), 100).is_err());
+        assert!(
+            parse_normalized_update(&delta_inf, InstrumentId::from("EXT_TEST.BTC"), 100).is_err()
+        );
 
         let scalar_nan = serde_json::json!({
             "type": "scalar",

@@ -510,7 +510,14 @@ fn canonical_scalar_envelopes_parse_on_fast_path_and_match_serde() {
         let update = format!(r#"{{"key":"sig","type":"Scalar","value":{literal}}}"#);
         assert!(hand_read_matches_serde(&envelope(&update)), "{literal}");
     }
-    for rejected in ["-1e23", "-18446744073709551616", "+1.0", "--1.0", "-01", "-.5"] {
+    for rejected in [
+        "-1e23",
+        "-18446744073709551616",
+        "+1.0",
+        "--1.0",
+        "-01",
+        "-.5",
+    ] {
         assert!(
             canonical::parse_signed_number(rejected.as_bytes()).is_none(),
             "expected {rejected} to fall back to serde"
@@ -648,7 +655,9 @@ fn atlas_source_sequence_trade_id_and_venue_time_match_across_canonical_and_serd
             String::from_utf8_lossy(&payload)
         );
         let parsed = parse_venue_envelope(&payload).unwrap().unwrap();
-        let two_pass = parse_venue_envelope_in_two_passes(&payload).unwrap().unwrap();
+        let two_pass = parse_venue_envelope_in_two_passes(&payload)
+            .unwrap()
+            .unwrap();
         assert_eq!(parsed.packet, two_pass.packet);
         let updates = parsed.packet.unwrap().into_updates();
         assert_eq!(updates.len(), 1);
@@ -689,13 +698,22 @@ fn whole_trades_and_the_deltas_beside_them_are_read_by_hand() {
             format!("{delta},{entry}"),
             format!("{delta},{entry},{entry},{delta},{delta}"),
         ] {
-            assert_eq!(hand_read_matches_serde(&envelope(&updates)), alone, "{updates}");
+            assert_eq!(
+                hand_read_matches_serde(&envelope(&updates)),
+                alone,
+                "{updates}"
+            );
         }
         alone
     };
     let trade = |side| TradeUpdate::new(11, side, 61174.9, 0.001);
     let mut plain = Vec::new();
-    for instrument in ["GATE.BTCUSDTP", "DATABENTO.X", "XNAS.DBMBO.AAPL", "NOWHERE.X"] {
+    for instrument in [
+        "GATE.BTCUSDTP",
+        "DATABENTO.X",
+        "XNAS.DBMBO.AAPL",
+        "NOWHERE.X",
+    ] {
         for side in [monte_core::Side::Buy, monte_core::Side::Sell] {
             let mut update = MarketDataUpdate::trade_update(instrument, trade(side));
             assert!(reads(&entry(&update)));
@@ -730,7 +748,10 @@ fn whole_trades_and_the_deltas_beside_them_are_read_by_hand() {
         edit(r#""timestamp":11"#, r#""timestamp":12"#),
         edit(r#""source_exchange":"Gate""#, r#""source_exchange":"Okx""#),
         edit(r#""venue_timestamp_ns":10"#, r#""venue_timestamp_ns":null"#),
-        edit(r#""venue_timestamp_ns":10"#, r#""venue_timestamp_ns":10,"later":[1]"#),
+        edit(
+            r#""venue_timestamp_ns":10"#,
+            r#""venue_timestamp_ns":10,"later":[1]"#,
+        ),
         edit(r#""price":61174.9"#, r#""price": 61174.9"#),
     ] {
         assert!(reads(&entry), "{entry}");

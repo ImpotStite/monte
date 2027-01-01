@@ -15,8 +15,8 @@ pub use feed_policy::{
 pub use feeds::{FeedIndex, Feeds};
 pub use market_data_engine::*;
 pub use monte_config::FeedSeedingMode;
+pub use monte_feed::SourceExchange;
 pub use monte_feed::aftermath_perps;
 pub use monte_feed::aftermath_perps::*;
 pub use monte_feed::market_data;
 pub use monte_feed::market_data::*;
-pub use monte_feed::SourceExchange;

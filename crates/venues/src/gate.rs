@@ -303,8 +303,12 @@ pub async fn fetch_definitions(
     let mut spot_defs = if spot_ids.is_empty() {
         Vec::new()
     } else {
-        let listed: Vec<SpotCurrencyPair> =
-            get_json(client, "Gate spot", &format!("{base}/api/v4/spot/currency_pairs")).await?;
+        let listed: Vec<SpotCurrencyPair> = get_json(
+            client,
+            "Gate spot",
+            &format!("{base}/api/v4/spot/currency_pairs"),
+        )
+        .await?;
         resolve_spot(&spot_ids, &listed)?
     };
     let mut perp_defs = if perp_ids.is_empty() {
@@ -450,45 +454,55 @@ mod tests {
         let spot_listed: Vec<SpotCurrencyPair> = serde_json::from_str(SPOT_LISTING).unwrap();
         let perp_listed: Vec<FuturesContract> = serde_json::from_str(PERP_LISTING).unwrap();
 
-        assert!(resolve_spot(
-            &[MarketId {
-                category: Category::Spot,
-                symbol: "NOPE_USDT".into(),
-            }],
-            &spot_listed,
-        )
-        .is_err());
+        assert!(
+            resolve_spot(
+                &[MarketId {
+                    category: Category::Spot,
+                    symbol: "NOPE_USDT".into(),
+                }],
+                &spot_listed,
+            )
+            .is_err()
+        );
 
-        assert!(resolve_spot(
-            &[MarketId {
-                category: Category::Spot,
-                symbol: "BTCUSDT".into(),
-            }],
-            &spot_listed,
-        )
-        .is_err());
+        assert!(
+            resolve_spot(
+                &[MarketId {
+                    category: Category::Spot,
+                    symbol: "BTCUSDT".into(),
+                }],
+                &spot_listed,
+            )
+            .is_err()
+        );
 
-        assert!(resolve_perp(
-            &[MarketId {
-                category: Category::Perp,
-                symbol: "BTC_USD".into(),
-            }],
-            &perp_listed,
-        )
-        .is_err());
+        assert!(
+            resolve_perp(
+                &[MarketId {
+                    category: Category::Perp,
+                    symbol: "BTC_USD".into(),
+                }],
+                &perp_listed,
+            )
+            .is_err()
+        );
 
-        assert!(resolve_perp(
-            &[MarketId {
-                category: Category::Perp,
-                symbol: "BTC_USDT".into(),
-            },
-            MarketId {
-                category: Category::Perp,
-                symbol: "BTC_USDT".into(),
-            }],
-            &perp_listed,
-        )
-        .is_err());
+        assert!(
+            resolve_perp(
+                &[
+                    MarketId {
+                        category: Category::Perp,
+                        symbol: "BTC_USDT".into(),
+                    },
+                    MarketId {
+                        category: Category::Perp,
+                        symbol: "BTC_USDT".into(),
+                    }
+                ],
+                &perp_listed,
+            )
+            .is_err()
+        );
     }
 
     #[test]

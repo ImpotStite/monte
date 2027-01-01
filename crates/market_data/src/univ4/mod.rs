@@ -23,9 +23,9 @@ pub async fn run_from_env() -> anyhow::Result<()> {
 
 pub(crate) use crate::clmm::EventContext;
 use crate::clmm::{ClmmMarket, Fees};
+use anyhow::{Context, Result, ensure};
 use monte_venues::evm::hex::parse_hash32;
 use monte_venues::univ4::definition::MarketDefinition;
-use anyhow::{Context, Result, ensure};
 
 /// One pool, as recording and replay read it.
 #[derive(Clone, Debug, PartialEq, Eq)]

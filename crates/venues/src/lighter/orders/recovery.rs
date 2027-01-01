@@ -112,12 +112,10 @@ impl LighterOrders {
     /// Whether a recovery cancel sent on `key` has yet to resolve. One that
     /// never does stays until the next recovery clears `sweeps`.
     pub(super) fn sweep_pending(&self, key: usize) -> bool {
-        self.sweeps
-            .values()
-            .any(|sweep| {
-                sweep.key_nonce.0 == key
-                    && matches!(sweep.state, SweepState::Accepted | SweepState::Unknown)
-            })
+        self.sweeps.values().any(|sweep| {
+            sweep.key_nonce.0 == key
+                && matches!(sweep.state, SweepState::Accepted | SweepState::Unknown)
+        })
     }
 
     // A drop leaves the nonce unused. Invalidate it only once, even if

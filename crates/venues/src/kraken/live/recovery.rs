@@ -195,8 +195,7 @@ impl Session {
                         }
 
                         for trade in &trades {
-                            let events =
-                                self.orders.apply_rest_trade(trade, now).map_err(fatal)?;
+                            let events = self.orders.apply_rest_trade(trade, now).map_err(fatal)?;
                             if !events.is_empty() {
                                 self.output.emit_all(events);
                             }

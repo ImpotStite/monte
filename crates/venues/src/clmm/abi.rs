@@ -36,30 +36,32 @@ pub const ACTIVE_ORDER_IDS_SIG: &str = "activeOrderIds(bytes32)";
 // Executor Event Signatures
 // -----------------------------------------------------------------------------
 
-pub const SWAP_EXECUTED_SIG: &str =
-    "SwapExecuted(bytes32,uint64,int256,int256,uint160,int24)";
+pub const SWAP_EXECUTED_SIG: &str = "SwapExecuted(bytes32,uint64,int256,int256,uint160,int24)";
 pub const LIMIT_PLACED_SIG: &str =
     "LimitPlaced(bytes32,uint64,int24,int24,uint128,uint256,uint256)";
 pub const LIMIT_CANCELED_SIG: &str =
     "LimitCanceled(bytes32,uint64,uint256,uint256,uint256,uint256)";
-pub const LIMIT_REPLACED_SIG: &str =
-    "LimitReplaced(bytes32,uint64,uint64,int24,int24,uint128,uint256,uint256,uint256,uint256,uint256,uint256)";
+pub const LIMIT_REPLACED_SIG: &str = "LimitReplaced(bytes32,uint64,uint64,int24,int24,uint128,uint256,uint256,uint256,uint256,uint256,uint256)";
 pub const LIMIT_REJECTED_SIG: &str = "LimitRejected(bytes32,uint64,uint8)";
 
 pub const REJECT_POST_ONLY_WOULD_CROSS: u8 = 1;
 pub const REJECT_ORDER_NOT_LIVE: u8 = 2;
 
 // Pool Swap event signatures (for auto-burn on crossing by other swappers)
-pub const V3_POOL_SWAP_SIG: &str =
-    "Swap(address,address,int256,int256,uint160,uint128,int24)";
+pub const V3_POOL_SWAP_SIG: &str = "Swap(address,address,int256,int256,uint160,uint128,int24)";
 pub const V4_POOL_SWAP_SIG: &str =
     "Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)";
 
 /// Which protocol a `ClmmExecutionVenue` targets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClmmTarget {
-    V3 { pool: [u8; 20] },
-    V4 { pool_manager: [u8; 20], key: PoolKey },
+    V3 {
+        pool: [u8; 20],
+    },
+    V4 {
+        pool_manager: [u8; 20],
+        key: PoolKey,
+    },
 }
 
 impl ClmmTarget {
@@ -171,9 +173,10 @@ pub fn encode_place_limit(
 
 pub fn encode_cancel_limit(target: &ClmmTarget, cloid: u64) -> Vec<u8> {
     match target {
-        ClmmTarget::V3 { pool } => {
-            encode_call(V3_CANCEL_LIMIT_SIG, &[address_word(pool), uint_word(u128::from(cloid))])
-        }
+        ClmmTarget::V3 { pool } => encode_call(
+            V3_CANCEL_LIMIT_SIG,
+            &[address_word(pool), uint_word(u128::from(cloid))],
+        ),
         ClmmTarget::V4 { key, .. } => {
             let mut words = Vec::with_capacity(6);
             words.extend_from_slice(&pool_key_words(key));
@@ -234,13 +237,20 @@ pub fn encode_active_order_ids(pool_key_hash: Word) -> Vec<u8> {
 /// Decode `uint64[]` returned by `activeOrderIds(bytes32)`.
 pub fn decode_active_order_ids(data: &[u8]) -> Result<Vec<u64>, String> {
     if data.len() < 64 || !data.len().is_multiple_of(32) {
-        return Err(format!("invalid activeOrderIds return length {}", data.len()));
+        return Err(format!(
+            "invalid activeOrderIds return length {}",
+            data.len()
+        ));
     }
     let offset = word_to_u64(&data[0..32]).ok_or("activeOrderIds offset overflow")? as usize;
-    if offset < 32 || !offset.is_multiple_of(32) || offset.checked_add(32).is_none_or(|e| e > data.len()) {
+    if offset < 32
+        || !offset.is_multiple_of(32)
+        || offset.checked_add(32).is_none_or(|e| e > data.len())
+    {
         return Err(format!("invalid activeOrderIds ABI offset {offset}"));
     }
-    let len = word_to_u64(&data[offset..offset + 32]).ok_or("activeOrderIds length overflow")? as usize;
+    let len =
+        word_to_u64(&data[offset..offset + 32]).ok_or("activeOrderIds length overflow")? as usize;
     let elems_start = offset + 32;
     let expected = len
         .checked_mul(32)

@@ -24,13 +24,13 @@ use crate::live_publish::{
 };
 use crate::merged_book::{DepthSpec, MergedBook, MergedUpdate};
 use crate::recorded_instruments::load_recorded;
-use crate::recorder_output;
 use crate::recorder_common::{
     AvroCodecChoice, ShutdownSignal, WsLevel, WsStr, env_var_any, market_data_root_env,
     now_timestamp_ns, optional_long_value, parse_buy_sell_side, parse_non_negative_decimal_f64,
     parse_positive_decimal_f64, parse_segment_duration_env, raw_field, raw_str, rest_client,
     run_seconds_env, timestamp_ms_to_ns,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{
     DEFAULT_SILENCE_LIMIT, connect_websocket, drain_ready_frames, skip_interval,
 };
@@ -41,8 +41,8 @@ use dotenvy::dotenv;
 use futures_util::{Sink, SinkExt, StreamExt};
 use monte_core::Side;
 use monte_venues::atlas::{self, MarketDefinition, MarketKind};
-use serde::de::{self, Deserializer, Visitor};
 use serde::Deserialize;
+use serde::de::{self, Deserializer, Visitor};
 #[cfg(test)]
 use serde_json::Value as JsonValue;
 use serde_json::{json, value::RawValue};
@@ -330,7 +330,9 @@ impl App {
         let route: WsRoute<'_> =
             serde_json::from_str(text).with_context(|| format!("bad ATLAS message {text}"))?;
         if let Some(id) = route.id {
-            return self.on_answer(id, route.result, route.error, text).map(|()| None);
+            return self
+                .on_answer(id, route.result, route.error, text)
+                .map(|()| None);
         }
         match route.method.as_deref() {
             Some("stream.order_book") => {
@@ -637,7 +639,11 @@ struct WsBookParams<'a> {
 
 #[derive(Deserialize)]
 struct WsBookData<'a> {
-    #[serde(rename = "updateId", default, deserialize_with = "deserialize_opt_u64_or_str")]
+    #[serde(
+        rename = "updateId",
+        default,
+        deserialize_with = "deserialize_opt_u64_or_str"
+    )]
     update_id: Option<u64>,
     #[serde(
         rename = "prevUpdateId",
@@ -792,10 +798,7 @@ impl<'de> Deserialize<'de> for WsTimestampMs {
 
 /// A timestamp in milliseconds: absent/null falls back to `received_ns`,
 /// integer or decimal string converts to nanoseconds. Returns `(ts_ns, ts_ms)`.
-fn parse_timestamp_ns_and_ms(
-    value: Option<WsTimestampMs>,
-    received_ns: i64,
-) -> Result<(i64, i64)> {
+fn parse_timestamp_ns_and_ms(value: Option<WsTimestampMs>, received_ns: i64) -> Result<(i64, i64)> {
     match value {
         None => Ok((received_ns, received_ns / 1_000_000)),
         Some(WsTimestampMs(ms)) => Ok((timestamp_ms_to_ns(VENUE, ms)?, ms)),
@@ -924,7 +927,14 @@ impl MarketRuntime {
                 }
             }
         };
-        self.emit_merged_update(update, timestamp_ns, received_ns, source_sequence, None, None);
+        self.emit_merged_update(
+            update,
+            timestamp_ns,
+            received_ns,
+            source_sequence,
+            None,
+            None,
+        );
         Ok(())
     }
 
@@ -1027,7 +1037,11 @@ impl MarketRuntime {
 
     fn on_bbo(&mut self, data: WsBboData<'_>, seq: u64, received_ns: i64) -> Result<()> {
         // Never mix local `received_ns` into the venue-ms `merge_seq` space.
-        let Some(ts_ms) = data.timestamp.map(|WsTimestampMs(ms)| ms).or(self.last_bbo_ts_ms) else {
+        let Some(ts_ms) = data
+            .timestamp
+            .map(|WsTimestampMs(ms)| ms)
+            .or(self.last_bbo_ts_ms)
+        else {
             return Ok(());
         };
         let timestamp_ns = timestamp_ms_to_ns(VENUE, ts_ms)?;

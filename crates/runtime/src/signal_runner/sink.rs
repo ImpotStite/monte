@@ -596,7 +596,8 @@ impl StreamEndpoint {
             Self::Unix(path) => {
                 // A full accept queue can block connect indefinitely. Let
                 // the worker's reconnect loop retry a busy listener.
-                let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+                let socket =
+                    socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
                 socket.set_nonblocking(true)?;
                 socket.connect(&socket2::SockAddr::unix(path)?)?;
                 socket.set_nonblocking(false)?;
@@ -988,8 +989,11 @@ fn record_drop(counter: &AtomicU64, label: &str) {
 #[test]
 fn full_unix_accept_queue_returns_would_block() {
     let path = std::env::temp_dir().join(format!("monte-full-{}.sock", std::process::id()));
-    let listener = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
-    listener.bind(&socket2::SockAddr::unix(&path).unwrap()).unwrap();
+    let listener =
+        socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+    listener
+        .bind(&socket2::SockAddr::unix(&path).unwrap())
+        .unwrap();
     listener.listen(0).unwrap();
     let _queued = UnixStream::connect(&path).unwrap();
     let (tx, rx) = mpsc::channel();

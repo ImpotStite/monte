@@ -351,16 +351,18 @@ fn decode_public_trade(
 
     let trades = raw_trades
         .into_iter()
-        .map(|(timestamp_ns, trade_id, price, size, side, rpi)| ParsedTrade {
-            venue_symbol: venue_symbol.clone(),
-            timestamp_ns,
-            event_timestamp_ns,
-            side,
-            price,
-            size,
-            trade_id: trade_id.to_string(),
-            rpi,
-        })
+        .map(
+            |(timestamp_ns, trade_id, price, size, side, rpi)| ParsedTrade {
+                venue_symbol: venue_symbol.clone(),
+                timestamp_ns,
+                event_timestamp_ns,
+                side,
+                price,
+                size,
+                trade_id: trade_id.to_string(),
+                rpi,
+            },
+        )
         .collect();
 
     Ok(ParsedMessage::Trades(trades))
@@ -578,8 +580,22 @@ mod tests {
             -1,
             -4,
             &[
-                (1_797_128_008_614_000, 1_515_830_223_045_410_824, 478_837, 2, 1, true),
-                (1_797_128_008_614_000, 1_515_830_223_045_410_820, 478_853, 31, 0, false),
+                (
+                    1_797_128_008_614_000,
+                    1_515_830_223_045_410_824,
+                    478_837,
+                    2,
+                    1,
+                    true,
+                ),
+                (
+                    1_797_128_008_614_000,
+                    1_515_830_223_045_410_820,
+                    478_853,
+                    31,
+                    0,
+                    false,
+                ),
             ],
             "BTCUSDT",
         );

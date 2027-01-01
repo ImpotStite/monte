@@ -55,7 +55,11 @@ impl L2BatchReader {
         let n = reader
             .read_line(&mut header)
             .with_context(|| format!("failed to read header of {}", path.display()))?;
-        if n > 0 && !header.trim_end().starts_with("exchange,symbol,timestamp,local_timestamp,is_snapshot,side,price,amount") {
+        if n > 0
+            && !header.trim_end().starts_with(
+                "exchange,symbol,timestamp,local_timestamp,is_snapshot,side,price,amount",
+            )
+        {
             bail!(
                 "unexpected Tardis incremental_book_L2 header in {}: {:?}",
                 path.display(),
@@ -219,7 +223,11 @@ impl TradeReader {
         let n = reader
             .read_line(&mut header)
             .with_context(|| format!("failed to read header of {}", path.display()))?;
-        if n > 0 && !header.trim_end().starts_with("exchange,symbol,timestamp,local_timestamp,id,side,price,amount") {
+        if n > 0
+            && !header
+                .trim_end()
+                .starts_with("exchange,symbol,timestamp,local_timestamp,id,side,price,amount")
+        {
             bail!(
                 "unexpected Tardis trades header in {}: {:?}",
                 path.display(),
@@ -254,14 +262,22 @@ impl TradeReader {
             let mut cols = line.split(',');
             let _ex = cols.next();
             let _sym = cols.next();
-            let (Some(ts_str), Some(local_ts_str), Some(id_str), Some(side_str), Some(price_str), Some(amount_str)) = (
+            let (
+                Some(ts_str),
+                Some(local_ts_str),
+                Some(id_str),
+                Some(side_str),
+                Some(price_str),
+                Some(amount_str),
+            ) = (
                 cols.next(),
                 cols.next(),
                 cols.next(),
                 cols.next(),
                 cols.next(),
                 cols.next(),
-            ) else {
+            )
+            else {
                 continue;
             };
             let received_timestamp_ns = parse_us_to_ns(local_ts_str)?;
@@ -349,14 +365,22 @@ impl BookTickerReader {
             let mut cols = line.split(',');
             let _ex = cols.next();
             let _sym = cols.next();
-            let (Some(ts_str), Some(local_ts_str), Some(ask_amt), Some(ask_px), Some(bid_px), Some(bid_amt)) = (
+            let (
+                Some(ts_str),
+                Some(local_ts_str),
+                Some(ask_amt),
+                Some(ask_px),
+                Some(bid_px),
+                Some(bid_amt),
+            ) = (
                 cols.next(),
                 cols.next(),
                 cols.next(),
                 cols.next(),
                 cols.next(),
                 cols.next(),
-            ) else {
+            )
+            else {
                 continue;
             };
             let received_timestamp_ns = parse_us_to_ns(local_ts_str)?;
@@ -401,7 +425,9 @@ fn parse_opt_positive(raw: &str) -> Option<f64> {
     if raw.is_empty() {
         return None;
     }
-    raw.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
+    raw.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
 }
 
 fn parse_opt_nonneg(raw: &str) -> Option<f64> {

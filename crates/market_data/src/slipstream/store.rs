@@ -70,7 +70,8 @@ pub(crate) fn to_stored_snapshot(
         tick: pool.tick,
         liquidity: pool.liquidity.to_string(),
         fee: i32::try_from(fee).context("Slipstream fee overflows i32")?,
-        unstaked_fee: i32::try_from(unstaked_fee).context("Slipstream unstakedFee overflows i32")?,
+        unstaked_fee: i32::try_from(unstaked_fee)
+            .context("Slipstream unstakedFee overflows i32")?,
         ticks: pool
             .net
             .iter()
@@ -122,7 +123,9 @@ mod tests {
     #[test]
     fn snapshot_round_trips_dynamic_and_unstaked_fees() {
         let pool = PoolState {
-            sqrt_price_x96: "1469771148145943422030554732081".parse::<BigUint>().unwrap(),
+            sqrt_price_x96: "1469771148145943422030554732081"
+                .parse::<BigUint>()
+                .unwrap(),
             tick: 58413,
             liquidity: 1_571_924_378_459_091_334_655_321,
             protocol_fee: 0,
@@ -132,7 +135,10 @@ mod tests {
         };
         let row = to_stored_snapshot(&pool, 42, 22_984_265, "0xdead").unwrap();
         assert_eq!((row.fee, row.unstaked_fee), (2168, 100_000));
-        let val = apache_avro::to_value(&row).unwrap().resolve(&SNAPSHOT).unwrap();
+        let val = apache_avro::to_value(&row)
+            .unwrap()
+            .resolve(&SNAPSHOT)
+            .unwrap();
         let back: StoredSnapshot = apache_avro::from_value(&val).unwrap();
         assert_eq!(back, row);
         assert_eq!(from_stored_snapshot(&back).unwrap(), pool);

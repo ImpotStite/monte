@@ -11,8 +11,8 @@
 //! location, never guessed at.
 
 use super::contracts::Deployment;
-use monte_execution::RejectReason;
 use crate::sui::exec::{ExecutionFailure, MoveAbort};
+use monte_execution::RejectReason;
 use std::str::FromStr;
 
 fn from_the_venue(deployment: &Deployment, abort: &MoveAbort) -> bool {

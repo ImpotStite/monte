@@ -11,10 +11,7 @@ pub(crate) enum MergeOutcome {
     /// No book update emitted (e.g., stale BBO or no-op delta).
     None,
     /// Full book snapshot (initial or periodic 1-minute refresh).
-    Snapshot {
-        bids: Vec<Level>,
-        asks: Vec<Level>,
-    },
+    Snapshot { bids: Vec<Level>, asks: Vec<Level> },
     /// Incremental absolute level updates.
     L2Update { changes: Vec<LevelChange> },
     /// Full-book sequence gap: emit an empty snapshot unseed marker and drop
@@ -235,7 +232,11 @@ impl ExtendedBookMerger {
             let mut bid_keys: Vec<PriceKey> = bid_candidates.into_iter().collect();
             bid_keys.sort_unstable_by(|a, b| b.cmp(a));
             for key in bid_keys {
-                if self.dirty_bids.get(&key).is_some_and(|&dirty_ts| dirty_ts > ts_ms) {
+                if self
+                    .dirty_bids
+                    .get(&key)
+                    .is_some_and(|&dirty_ts| dirty_ts > ts_ms)
+                {
                     continue;
                 }
                 if best_bid.is_some_and(|bb| key >= bb) || best_ask.is_some_and(|ba| key >= ba) {
@@ -274,7 +275,11 @@ impl ExtendedBookMerger {
             let mut ask_keys: Vec<PriceKey> = ask_candidates.into_iter().collect();
             ask_keys.sort_unstable();
             for key in ask_keys {
-                if self.dirty_asks.get(&key).is_some_and(|&dirty_ts| dirty_ts > ts_ms) {
+                if self
+                    .dirty_asks
+                    .get(&key)
+                    .is_some_and(|&dirty_ts| dirty_ts > ts_ms)
+                {
                     continue;
                 }
                 if best_ask.is_some_and(|ba| key <= ba) || best_bid.is_some_and(|bb| key <= bb) {
@@ -373,11 +378,8 @@ impl ExtendedBookMerger {
             }
             // Guard against any resting ask at or below the new best bid (if ask was omitted).
             if ask.is_none() {
-                let crossed_asks: Vec<PriceKey> = self
-                    .merged_asks
-                    .range(..=bp)
-                    .map(|(&k, _)| k)
-                    .collect();
+                let crossed_asks: Vec<PriceKey> =
+                    self.merged_asks.range(..=bp).map(|(&k, _)| k).collect();
                 for key in crossed_asks {
                     self.merged_asks.remove(&key);
                     self.dirty_asks.insert(key, ts_ms);
@@ -392,11 +394,8 @@ impl ExtendedBookMerger {
 
         // Update ask side: prune any resting ask strictly below `ap`, then set `ap`.
         if let Some((ap, aq)) = ask {
-            let stale_below: Vec<PriceKey> = self
-                .merged_asks
-                .range(..ap)
-                .map(|(&k, _)| k)
-                .collect();
+            let stale_below: Vec<PriceKey> =
+                self.merged_asks.range(..ap).map(|(&k, _)| k).collect();
             for key in stale_below {
                 self.merged_asks.remove(&key);
                 self.dirty_asks.insert(key, ts_ms);
@@ -416,11 +415,8 @@ impl ExtendedBookMerger {
                 });
             }
             if bid.is_none() {
-                let crossed_bids: Vec<PriceKey> = self
-                    .merged_bids
-                    .range(ap..)
-                    .map(|(&k, _)| k)
-                    .collect();
+                let crossed_bids: Vec<PriceKey> =
+                    self.merged_bids.range(ap..).map(|(&k, _)| k).collect();
                 for key in crossed_bids {
                     self.merged_bids.remove(&key);
                     self.dirty_bids.insert(key, ts_ms);

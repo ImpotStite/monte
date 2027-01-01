@@ -38,7 +38,10 @@ impl GateVenue {
     }
 
     fn obu_payload(pairs: &[String], obu_depth: &str) -> Vec<String> {
-        pairs.iter().map(|p| format!("ob.{p}.{obu_depth}")).collect()
+        pairs
+            .iter()
+            .map(|p| format!("ob.{p}.{obu_depth}"))
+            .collect()
     }
 }
 

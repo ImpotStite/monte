@@ -140,7 +140,9 @@ impl<I: Iterator<Item = Result<FeedPacket>> + 'static> SharedFeed<I> {
         (0..count)
             .map(|reader| -> FeedReader {
                 let feed = feed.clone();
-                Box::new(std::iter::from_fn(move || feed.borrow_mut().next_for(reader)))
+                Box::new(std::iter::from_fn(move || {
+                    feed.borrow_mut().next_for(reader)
+                }))
             })
             .collect()
     }
@@ -304,7 +306,10 @@ mod tests {
         let mut readers = SharedFeed::readers(packets, 2);
         let mut next = |reader: usize| readers[reader].next().unwrap().map(|packet| packet.1);
         assert_eq!([next(0).unwrap(), next(0).unwrap()], [1, 2]);
-        assert_eq!([next(1).unwrap(), next(1).unwrap(), next(1).unwrap()], [1, 2, 3]);
+        assert_eq!(
+            [next(1).unwrap(), next(1).unwrap(), next(1).unwrap()],
+            [1, 2, 3]
+        );
         assert_eq!(next(0).unwrap(), 3);
         assert_eq!(reads.get(), 3);
         assert_eq!(next(1).unwrap_err().to_string(), "late failure");
