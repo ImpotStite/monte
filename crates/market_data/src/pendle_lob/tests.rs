@@ -1039,6 +1039,8 @@ fn an_rpc_down_at_startup_does_not_stop_the_books() {
     )])));
     // Down for a second from the first call, however late this test starts.
     let first_call = std::sync::OnceLock::new();
+    let recovered_ns = Arc::new(std::sync::OnceLock::new());
+    let recovery = Arc::clone(&recovered_ns);
     let heads = std::sync::atomic::AtomicU64::new(100);
     let rpc = runtime.block_on(serve_json(move |_, body| {
         let id = body["id"].clone();
@@ -1047,6 +1049,7 @@ fn an_rpc_down_at_startup_does_not_stop_the_books() {
             let error = json!({"code": -32000, "message": "node is starting"});
             return (200, json!({"jsonrpc": "2.0", "id": id, "error": error}));
         }
+        recovery.get_or_init(|| now_timestamp_ns().unwrap() as u64);
         let result = match body["method"].as_str().unwrap() {
             "eth_chainId" => json!("0x8f"),
             "eth_getCode" => json!("0x6080"),
@@ -1105,6 +1108,8 @@ fn an_rpc_down_at_startup_does_not_stop_the_books() {
                 .unwrap();
             let updates: Vec<_> = packets.iter().flat_map(|p| p.updates()).collect();
             assert!(updates[0].as_book_snapshot().is_some());
+            let recovered_ns = *recovered_ns.get().expect("the RPC never recovered");
+            assert!(updates[0].timestamp() < recovered_ns, "no book while down");
             let trades = updates.iter().filter_map(|u| u.as_trade_update());
             assert_eq!(trades.map(|t| t.price).collect::<Vec<_>>(), [0.9]);
         },
