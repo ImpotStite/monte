@@ -7415,6 +7415,55 @@ fn pendle_lob_an_older_block_does_not_fill_past_the_limit_of_an_improving_order(
     }
 }
 
+/// A recorder can add the fills of an RPC outage hours late, and an order
+/// placed since never met their taker.
+#[test]
+fn pendle_lob_a_late_print_fills_only_orders_that_were_resting() {
+    let clock = PENDLE_EXPIRY - 86_400;
+    let block = clock + 10;
+    for (rested, received, filled) in [
+        (block - 5, block + 2, 1),
+        (block + 5, block + 30, 1),
+        (block - 5, block + 31, 1),
+        (block + 5, block + 31, 0),
+        (block + 7_199, block + 7_200, 0),
+    ] {
+        // A print at our rate, then one that trades through it.
+        for apy in [0.08, 0.069] {
+            let mut sim = pendle_simulator(PENDLE_YT);
+            let levels = |apy| vec![pendle_yt_level(apy, clock, 1_000.0)];
+            pendle_image(&mut sim, clock, levels(0.07), levels(0.09));
+            let ours = pendle_yt_price(0.08, clock);
+            pendle_rest(&mut sim, rested, Side::Buy, ours);
+            let print = pendle_yt_price(apy, block);
+            let fills = pendle_print(&mut sim, (block, received), Side::Sell, print, 1_000.0);
+            assert_eq!(fills.len(), filled, "{rested} {received} {apy}: {fills:?}");
+            let id = InternalOrderId::from("ours");
+            assert_eq!(sim.live_order(&id).is_none(), filled == 1);
+        }
+    }
+}
+
+/// The book already shows what a late print took. Taking it again would let
+/// our next order join an emptied level, in front of the makers still there.
+#[test]
+fn pendle_lob_a_late_print_takes_no_depth() {
+    let clock = PENDLE_EXPIRY - 86_400;
+    for (received, filled) in [(clock + 30, 1), (clock + 31, 0)] {
+        let mut sim = pendle_simulator(PENDLE_YT);
+        let levels = |apy| vec![pendle_yt_level(apy, clock, 1_000.0)];
+        pendle_image(&mut sim, clock, levels(0.07), levels(0.09));
+        let print = pendle_yt_price(0.069, clock);
+        pendle_print(&mut sim, (clock, received), Side::Sell, print, 1_000.0);
+        let ours = pendle_yt_price(0.07, clock);
+        pendle_rest(&mut sim, received + 1, Side::Buy, ours);
+        let next = (received + 2, received + 3);
+        let print = pendle_yt_price(0.07, next.0);
+        let fills = pendle_print(&mut sim, next, Side::Sell, print, 500.0);
+        assert_eq!(fills.len(), filled, "{received}: {fills:?}");
+    }
+}
+
 fn explicit_latencies(
     alo_ms: u64,
     non_alo_ms: u64,

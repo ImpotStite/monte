@@ -50,6 +50,9 @@ const REFRESH_NS: Timestamp = 180 * 1_000_000_000;
 const IMAGE_DELAY_NS: Timestamp = 10 * 1_000_000_000;
 /// How long after its block a print without a block time can arrive.
 pub(super) const PRINT_DELAY_NS: Timestamp = 10 * 1_000_000_000;
+/// How long after its block a print can arrive and still be news to the book.
+/// Pendle took up to 21 s to show a fill in 7 cases on 24 December 2026.
+pub(super) const LATE_PRINT_NS: Timestamp = 30 * 1_000_000_000;
 /// Coarsest raw token unit. The contract settles whole units, so a price
 /// computed from a small quantity can miss its implied rate by a few of them.
 const TOKEN_UNIT: f64 = 1e-6;

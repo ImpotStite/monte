@@ -1160,23 +1160,37 @@ impl OrderBookExchangeSimulator {
             if venue_timestamp.is_none() {
                 error += model.drift(update.price, pricing_ts, pendle_lob::PRINT_DELAY_NS);
             }
-            let Some(print) = self.match_pendle_print(
+            // The recorder adds the fills of an RPC outage once it ends. Only
+            // orders that were resting then can have met the taker, and the
+            // book already shows what it took.
+            let late = update.timestamp.saturating_sub(pricing_ts) > pendle_lob::LATE_PRINT_NS;
+            let set_aside = late.then(|| {
+                let (resting, newer) = std::mem::take(&mut self.live_orders)
+                    .into_iter()
+                    .partition(|(_, order)| order.accepted_timestamp <= pricing_ts);
+                self.live_orders = resting;
+                (newer, self.level_book.clone())
+            });
+            if let Some(print) = self.match_pendle_print(
                 model,
                 resting_side,
                 (update.price, update.size),
                 pricing_ts,
                 error,
-            ) else {
-                return;
-            };
-            self.fill_level_trade(
-                update.timestamp,
-                resting_side,
-                print.key,
-                update.size,
-                batch,
-                Some(print),
-            );
+            ) {
+                self.fill_level_trade(
+                    update.timestamp,
+                    resting_side,
+                    print.key,
+                    update.size,
+                    batch,
+                    Some(print),
+                );
+            }
+            if let Some((mut newer, book)) = set_aside {
+                self.live_orders.append(&mut newer);
+                self.level_book = book;
+            }
             return;
         }
         if matches!(self.queue_model, QueueModel::Levels(_)) {

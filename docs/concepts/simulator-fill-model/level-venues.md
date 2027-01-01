@@ -473,6 +473,15 @@ to the shared level-image queue engine:
   by more than a refresh moves it, so only larger levels or equal prices show
   that an image repeats.
 - **Trade pricing and priority:** Replay schedules trades on receive time. The simulator uses the recorded block time to recover trade APY, falling back to receive time for older rows. Within a bucket, it projects resting limits to the trade clock. A print belongs to the level nearest its price once both are at the same time, allowing for the contract's rounding to a token unit on small trades. A level smaller than the print gets no wider margin than the print itself. Only marketable orders fill, best price first and FIFO at equal prices.
+- **Late trades:** the recorder adds the fills of an RPC outage once it ends.
+  For example, a trade of 12:00 can arrive at 12:10. A trade that arrives more
+  than 30 s after its block fills only orders that were already resting at its
+  block time, and takes no depth, because the book already shows it. An order
+  that was resting then can fill too much: the simulator had to take the drop
+  in its level as a cancel, part of it ahead of our order. One that was canceled
+  or moved in the meantime misses its fill. Both make results during an outage
+  less reliable. Trades that arrive sooner fill any order resting when they
+  arrive, as on other venues.
 - **Queue depth and refreshes:** Each snapshot replaces the full book, including
   omitted levels beyond the deepest displayed price. Orders join behind public
   quantity at their exact price, or ahead of it as the next item describes. A
