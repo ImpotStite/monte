@@ -2,6 +2,7 @@ use super::feed_silence::ReplayFeedSilence;
 use super::idle_cases::IdleCases;
 use super::last_marks::LastMarks;
 use super::lookahead::LookaheadReplayHandler;
+use super::max_drawdown::MaxDrawdown;
 use super::output::SimulationPostTradeSink;
 use super::pnl_periods::PnlPeriods;
 #[cfg(feature = "profiling")]
@@ -36,7 +37,7 @@ pub(crate) struct SimulationReplayHandler {
     pub(crate) filled_orders: usize,
     pub(crate) packets_in_window: usize,
     pub(crate) last_metrics: Option<StrategyMetrics>,
-    pub(crate) max_drawdown: Option<f64>,
+    pub(crate) max_drawdown: MaxDrawdown,
     /// `None` unless the spec sets `pnl_period_s`.
     pub(crate) pnl_periods: Option<PnlPeriods>,
     pub(crate) last_pnl_marks: LastMarks,
@@ -72,7 +73,7 @@ impl SimulationReplayHandler {
             filled_orders: 0,
             packets_in_window: 0,
             last_metrics: None,
-            max_drawdown: None,
+            max_drawdown: MaxDrawdown::default(),
             pnl_periods: None,
             last_pnl_marks: LastMarks::default(),
             state_records: Vec::new(),
@@ -101,6 +102,16 @@ impl SimulationReplayHandler {
         }
     }
 
+    /// Call once an event has updated the last PnL marks.
+    fn record_drawdown_at_last_marks(&mut self, no_metrics: bool) {
+        self.max_drawdown.record_marks(
+            no_metrics,
+            &self.runner.engine,
+            &self.last_pnl_marks,
+            self.last_metrics,
+        );
+    }
+
     fn record_pnl_period(&mut self, at: Timestamp, metrics: Option<StrategyMetrics>) {
         if let Some(periods) = &mut self.pnl_periods {
             let marks = self.last_pnl_marks.get();
@@ -123,6 +134,7 @@ impl SimulationReplayHandler {
             Some(marks) => self.last_pnl_marks.record_all(marks),
             None => self.record_each_pnl_mark(timestamp),
         }
+        self.record_drawdown_at_last_marks(cycle.metrics.is_none());
         // Cycle metrics precede end-of-packet mark updates.
         self.record_pnl_period(timestamp, None);
         count_order_requests(
@@ -225,6 +237,7 @@ impl SimulationReplayHandler {
         );
         self.record_pnl_period(event_timestamp, cycle.metrics);
         self.record_latest_pnl_marks_from_engine(event_timestamp);
+        self.record_drawdown_at_last_marks(cycle.metrics.is_none());
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.record_order_event_cycle, record_start);
         Ok(())
@@ -301,7 +314,14 @@ impl SimulationReplayHandler {
         }
     }
 
-    pub(super) fn record_each_pnl_mark(&mut self, at: Timestamp) {
+    /// Take the marks at the end of the run, after its last event.
+    pub(super) fn record_final_pnl_marks(&mut self, end_ns: Timestamp) {
+        let was_invalid = self.last_pnl_marks.any_invalid();
+        self.record_each_pnl_mark(end_ns);
+        self.record_drawdown_at_last_marks(was_invalid);
+    }
+
+    fn record_each_pnl_mark(&mut self, at: Timestamp) {
         // Nothing to update before the first valid marks.
         if self.last_pnl_marks.get().is_none() {
             return;
@@ -526,7 +546,7 @@ pub(crate) struct SimulationStrategyCase {
     pub(crate) cancelled_orders: usize,
     pub(crate) filled_orders: usize,
     pub(crate) last_metrics: Option<StrategyMetrics>,
-    pub(crate) max_drawdown: Option<f64>,
+    pub(crate) max_drawdown: MaxDrawdown,
     /// `None` unless the spec sets `pnl_period_s`.
     pub(crate) pnl_periods: Option<PnlPeriods>,
     pub(crate) last_pnl_marks: LastMarks,
@@ -553,7 +573,7 @@ impl SimulationStrategyCase {
             cancelled_orders: 0,
             filled_orders: 0,
             last_metrics: None,
-            max_drawdown: None,
+            max_drawdown: MaxDrawdown::default(),
             pnl_periods: None,
             last_pnl_marks: LastMarks::default(),
             state_records: Vec::new(),
@@ -598,6 +618,16 @@ impl SimulationStrategyCase {
         )
     }
 
+    /// Call once an event has updated the last PnL marks.
+    fn record_drawdown_at_last_marks(&mut self, no_metrics: bool) {
+        self.max_drawdown.record_marks(
+            no_metrics,
+            &self.runner.engine,
+            &self.last_pnl_marks,
+            self.last_metrics,
+        );
+    }
+
     fn record_pnl_period(&mut self, at: Timestamp, metrics: Option<StrategyMetrics>) {
         if let Some(periods) = &mut self.pnl_periods {
             let marks = self.last_pnl_marks.get();
@@ -629,6 +659,7 @@ impl SimulationStrategyCase {
         } else {
             self.record_latest_pnl_marks_from(timestamp, fair_values);
         }
+        self.record_drawdown_at_last_marks(cycle.metrics.is_none());
         // Cycle metrics precede end-of-packet mark updates.
         self.record_pnl_period(timestamp, None);
         count_order_requests(
@@ -737,6 +768,7 @@ impl SimulationStrategyCase {
         );
         self.record_pnl_period(event_timestamp, cycle.metrics);
         self.record_latest_pnl_marks_from(event_timestamp, fair_values);
+        self.record_drawdown_at_last_marks(cycle.metrics.is_none());
         Ok(())
     }
 
@@ -751,7 +783,18 @@ impl SimulationStrategyCase {
         }
     }
 
-    pub(super) fn record_each_pnl_mark(
+    /// Take the marks at the end of the run, after its last event.
+    pub(super) fn record_final_pnl_marks(
+        &mut self,
+        end_ns: Timestamp,
+        fair_values: &BTreeMap<SignalId, SignalSnapshot>,
+    ) {
+        let was_invalid = self.last_pnl_marks.any_invalid();
+        self.record_each_pnl_mark(end_ns, fair_values);
+        self.record_drawdown_at_last_marks(was_invalid);
+    }
+
+    fn record_each_pnl_mark(
         &mut self,
         at: Timestamp,
         fair_values: &BTreeMap<SignalId, SignalSnapshot>,

@@ -26,6 +26,10 @@ impl LastMarks {
         (!self.prices.is_empty()).then_some(&self.prices)
     }
 
+    pub(super) fn any_invalid(&self) -> bool {
+        !self.invalid_since.is_empty()
+    }
+
     /// Record marks that are all valid. Runs for most strategy cycles, so they
     /// are copied into the map already held when it has the same instruments,
     /// which it always does once one cycle has marked.

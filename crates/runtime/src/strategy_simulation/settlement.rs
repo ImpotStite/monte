@@ -405,6 +405,47 @@ mod tests {
         assert!((30..60).contains(&seconds), "{seconds}");
     }
 
+    /// The other mark moves PnL while one is invalid, and the drawdown follows.
+    #[test]
+    fn a_loss_while_a_mark_is_invalid_is_a_drawdown() {
+        const NAME: &str = "lost-mark-drawdown";
+        let lost = [(PT, "Midpoint:pt"), (YT, "TimeToExpiry:30s")];
+        let cases = [(100_000.0, 1.0), (-100_000.0, 1.0)];
+        let kept = hold(NAME, &cases[..1], &[])[0].max_drawdown.unwrap();
+        let batch = hold_marking(NAME, &cases, &[], &lost);
+        for (case, summary) in cases.iter().zip(&batch) {
+            // Alone, a case takes the single-strategy replay path.
+            assert_eq!(&hold_marking(NAME, &[*case], &[], &lost)[0], summary);
+        }
+        let (pnl, drawdown) = (batch[0].pnl, batch[0].max_drawdown.unwrap());
+        assert!(pnl < -1.0, "the position must lose money: {pnl}");
+        assert!(drawdown >= -pnl, "{drawdown} < {}", -pnl);
+        // YT barely moves one unit's value, so losing its mark changes little.
+        assert!((drawdown - kept).abs() < 0.1, "{drawdown} != {kept}");
+    }
+
+    /// Interest lifts PnL to a peak after the mark is lost, then is paid back.
+    #[test]
+    fn a_peak_while_a_mark_is_invalid_starts_a_drawdown() {
+        const NAME: &str = "lost-mark-peak";
+        let lost = [(PT, "Midpoint:pt"), (YT, "TimeToExpiry:30s")];
+        let interest = |at, gross| {
+            let row = Settlement::interest(gross, 0.0);
+            (START + at * SECOND, YT, row)
+        };
+        let rows = [interest(60, 0.005), interest(120, -0.004)];
+        let cases = [(0.0, 1000.0), (0.0, -1000.0)];
+        let batch = hold_marking(NAME, &cases, &rows, &lost);
+        for (case, summary) in cases.iter().zip(&batch) {
+            assert_eq!(&hold_marking(NAME, &[*case], &rows, &lost)[0], summary);
+        }
+        // Gains 5 then loses 4, so it ends in profit with a drawdown of 4.
+        let drawdown_from_peak = batch[0].max_drawdown.unwrap();
+        let without_interest = &hold_marking(NAME, &cases, &[], &lost)[0];
+        assert_close(batch[0].pnl - without_interest.pnl, 1.0);
+        assert!(drawdown_from_peak >= 4.0 - 1e-9, "{drawdown_from_peak}");
+    }
+
     #[test]
     fn maturity_is_scheduled_only_inside_the_window() {
         let schedule = |start, end| {

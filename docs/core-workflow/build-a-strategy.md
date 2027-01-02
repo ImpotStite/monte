@@ -636,12 +636,16 @@ For remote runs, call `expanded = stress.to_batch()`, pass `expanded` to
 
 - `summary`: parsed summary JSON with aggregate counts, PnL, and
   per-instrument stats. Single-case top-level fields are `num_actions`, `pnl`,
-  `max_drawdown` (the largest `StrategyMetrics.drawdown` observed during the
-  run, omitted if the strategy never produced valid metrics), `closed_usd`
+  `max_drawdown` (the largest fall in PnL from its peak so far, omitted if the
+  strategy never had valid PnL marks), `closed_usd`
   (cash flow in quote currency including any funding, excluding unrealized
   open-position value), and `instr_stats` (which includes per-horizon
   `markouts` when `include_markouts=True`); a batch summary maps each case name
-  to its summary under `strategies`.
+  to its summary under `strategies`. While an instrument's PnL mark is invalid,
+  as when its book is lost, `max_drawdown` values that position at its last
+  valid mark and the others at their latest, so their gains and losses still
+  count. The strategy itself is paused then, and its drawdown limits wait for
+  every mark to be valid.
 - `summary_json`: the path of the same summary on disk, `summary.json` in the
   run's directory. Every run writes it; a batch writes each case's own summary
   in that case's directory. If one case's directory contains all the others

@@ -15,6 +15,7 @@ mod idle_cases;
 mod last_marks;
 mod lookahead;
 mod maker_rewards;
+mod max_drawdown;
 mod order_instruments;
 mod order_quota;
 mod output;

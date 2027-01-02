@@ -757,7 +757,7 @@ fn summarize_single_case(
     gas: &BTreeMap<InstrumentId, Gas>,
     #[cfg(feature = "profiling")] profile: &mut SimulationProfile,
 ) -> Result<SimulationSummary> {
-    handler.record_each_pnl_mark(end_ns);
+    handler.record_final_pnl_marks(end_ns);
     let last_pnl_marks = handler.last_pnl_marks.get();
     let last_metrics = handler.last_metrics;
     let mut summary = summarize_case(
@@ -774,7 +774,7 @@ fn summarize_single_case(
         |engine| final_pnl_marks(engine, last_pnl_marks, last_metrics),
     )?;
     summary.stale_marks = (handler.last_pnl_marks).stale(&ending_positions(&handler.runner.engine));
-    summary.max_drawdown = handler.max_drawdown;
+    summary.max_drawdown = handler.max_drawdown.get();
     summary.pnl_periods = (handler.pnl_periods.take()).map(|periods| periods.finish(summary.pnl));
     attach_markouts(&mut summary, handler.markouts.as_ref());
     Ok(summary)
@@ -788,7 +788,7 @@ fn summarize_multi_case(
     gas: &BTreeMap<InstrumentId, Gas>,
     #[cfg(feature = "profiling")] profile: &mut SimulationProfile,
 ) -> Result<SimulationSummary> {
-    case.record_each_pnl_mark(end_ns, final_fair_values);
+    case.record_final_pnl_marks(end_ns, final_fair_values);
     let last_pnl_marks = case.last_pnl_marks.get();
     let last_metrics = case.last_metrics;
     let mut summary = summarize_case(
@@ -807,7 +807,7 @@ fn summarize_multi_case(
         },
     )?;
     summary.stale_marks = (case.last_pnl_marks).stale(&ending_positions(&case.runner.engine));
-    summary.max_drawdown = case.max_drawdown;
+    summary.max_drawdown = case.max_drawdown.get();
     summary.pnl_periods = (case.pnl_periods.take()).map(|periods| periods.finish(summary.pnl));
     attach_markouts(&mut summary, case.markouts.as_ref());
     Ok(summary)
