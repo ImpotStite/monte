@@ -6,6 +6,7 @@
 use super::super::orders::{CoinbaseOrders, RestOrder};
 use super::rest::Rest;
 use super::{VENUE, open_user_socket, parse_rfc3339_ns};
+use crate::events::Attempt;
 use crate::live_session::{
     Interrupt, RecoveryLimits, Socket, drain_commands_during_recovery, read_frame,
     reject_command_during_recovery, retry_until_or_shutdown,
@@ -36,7 +37,7 @@ pub(super) async fn recover(
     limits: RecoveryLimits,
     cause: &str,
 ) -> Result<Option<(Socket, Option<u64>)>, ExecutionError> {
-    eprintln!("{VENUE}: recovering after {cause}");
+    crate::events::connection_dropped(VENUE, cause);
     if drain_commands_during_recovery(commands, output, VENUE) {
         return Ok(None);
     }
@@ -47,7 +48,7 @@ pub(super) async fn recover(
     loop {
         let (mut socket, mut expected_seq) = match retry_until_or_shutdown(
             reconnect_deadline,
-            "Coinbase user reconnect",
+            Attempt::Reconnect("Coinbase"),
             commands,
             output,
             VENUE,
@@ -92,7 +93,7 @@ pub(super) async fn recover(
                         "{VENUE} recovery lost connection ({reason}) after reconnect deadline"
                     )));
                 }
-                eprintln!("{VENUE}: connection lost during recovery ({reason}); reconnecting");
+                crate::events::connection_reconnect_failed(VENUE, &reason);
             }
         }
     }
@@ -129,7 +130,11 @@ async fn settle_and_confirm(
             let ids: Vec<_> = open.iter().map(|order| order.order_id.clone()).collect();
             for chunk in ids.chunks(50) {
                 if let Err(error) = rest.batch_cancel(chunk).await {
-                    eprintln!("{VENUE}: recovery batch_cancel failed: {error:?}");
+                    crate::events::connection_recovery_failed(
+                        VENUE,
+                        "cancel",
+                        format_args!("{error:?}"),
+                    );
                 }
             }
         }
@@ -160,10 +165,18 @@ async fn settle_and_confirm(
                             output.emit_all(events);
                         }
                         Ok(None) => {
-                            eprintln!("{VENUE}: recovery get_order({id}) returned 404");
+                            crate::events::connection_recovery_failed(
+                                VENUE,
+                                "order query",
+                                format_args!("{id}: 404"),
+                            );
                         }
                         Err(error) => {
-                            eprintln!("{VENUE}: recovery get_order({id}) failed: {error}");
+                            crate::events::connection_recovery_failed(
+                                VENUE,
+                                "order query",
+                                format_args!("{id}: {error}"),
+                            );
                         }
                     },
                     None => unacknowledged.push(client_id),
@@ -206,7 +219,7 @@ async fn settle_and_confirm(
                         }
                     }
                     Err(error) => {
-                        eprintln!("{VENUE}: recovery history query failed: {error}");
+                        crate::events::connection_recovery_failed(VENUE, "order history", &error);
                     }
                 }
             }

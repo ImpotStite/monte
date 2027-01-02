@@ -289,11 +289,11 @@ impl Session {
                             next_token_refresh = Instant::now() + TOKEN_REFRESH_INTERVAL;
                         }
                         Ok(Err(error)) => {
-                            eprintln!("Kraken WS token refresh failed ({error}); retrying in {}s", TOKEN_REFRESH_RETRY.as_secs());
+                            crate::events::connection_rotate_failed(VENUE, format_args!("token refresh: {error}"));
                             next_token_refresh = Instant::now() + TOKEN_REFRESH_RETRY;
                         }
                         Err(error) => {
-                            eprintln!("Kraken WS token refresh task failed ({error}); retrying in {}s", TOKEN_REFRESH_RETRY.as_secs());
+                            crate::events::connection_rotate_failed(VENUE, format_args!("token refresh task: {error}"));
                             next_token_refresh = Instant::now() + TOKEN_REFRESH_RETRY;
                         }
                     }
@@ -472,12 +472,15 @@ impl Session {
             Ok(open) => {
                 for order in open {
                     if let Err(error) = self.rest.cancel_order_by_txid(&order.order_id).await {
-                        eprintln!("Kraken cleanup cancel {} failed: {error}", order.order_id);
+                        crate::events::order_left_resting(
+                            VENUE,
+                            format_args!("{}: {error}", order.order_id),
+                        );
                     }
                 }
             }
             Err(error) => {
-                eprintln!("Kraken cleanup OpenOrders sweep failed: {error}");
+                crate::events::order_left_resting(VENUE, format_args!("open orders: {error}"));
             }
         }
     }

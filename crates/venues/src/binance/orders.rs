@@ -852,11 +852,12 @@ impl BinanceOrders {
                     .unwrap_or(0.0);
                 if !self.warned_foreign_fee_asset {
                     self.warned_foreign_fee_asset = true;
-                    eprintln!(
-                        "Binance {}: fill commission reported in {other} (neither {} nor {}); \
-                         falling back to default fee schedule ({fallback:.6} {}) — disable BNB \
-                         fee discount on the strategy account",
-                        self.symbol, self.base, self.quote, self.quote
+                    crate::events::fee_estimated(
+                        super::VENUE,
+                        format_args!(
+                            "{}: commission in {other} (neither {} nor {}); used the default fee schedule ({fallback:.6} {}). Disable the BNB fee discount on the strategy account",
+                            self.symbol, self.base, self.quote, self.quote
+                        ),
                     );
                 }
                 fallback

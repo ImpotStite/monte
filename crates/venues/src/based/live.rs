@@ -611,10 +611,12 @@ impl Session {
                     )));
                 }
                 self.keepalive_needed = true;
-                eprintln!(
-                    "Based listenKey keepalive failed ({}/{MAX_KEEPALIVE_FAILURES}, will retry): \
-                     {err}",
-                    self.keepalive_failures
+                crate::events::connection_rotate_failed(
+                    VENUE,
+                    format_args!(
+                        "listen key keepalive {}/{MAX_KEEPALIVE_FAILURES}: {err}",
+                        self.keepalive_failures
+                    ),
                 );
             }
         }
@@ -642,7 +644,10 @@ impl Session {
             UserStreamFrame::UserStreamGap => {
                 self.stream_gap_since.get_or_insert_with(Instant::now);
                 self.orders.mark_stream_gap();
-                eprintln!("Based: userStreamGap received; waiting for resync");
+                crate::events::order_state_unknown(
+                    VENUE,
+                    "user stream gap; waiting for its resync",
+                );
                 Ok(())
             }
             UserStreamFrame::UserStreamResync { complete, reason } => {
@@ -754,7 +759,7 @@ impl Session {
             match self.rest.cancel_all_open_orders().await {
                 Ok(()) => true,
                 Err(error) => {
-                    eprintln!("Based shutdown cancel-all failed: {error}");
+                    crate::events::order_left_resting(VENUE, &error);
                     false
                 }
             }

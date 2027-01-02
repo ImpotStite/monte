@@ -43,12 +43,14 @@ subtle.workspace = true
 ed25519-dalek.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-tungstenite.workspace = true
+tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 monte-actors.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

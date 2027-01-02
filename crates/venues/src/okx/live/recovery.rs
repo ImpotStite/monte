@@ -12,6 +12,7 @@
 //! 6. Re-arm OKX's `cancel-all-after` dead-man switch before resuming trading.
 
 use super::{DEAD_MAN_SWITCH_TIMEOUT_SECS, Session, VENUE, open_session};
+use crate::events::Attempt;
 use crate::live_session::{
     SessionEnd, disconnected, drain_commands_during_recovery, fatal as session_fatal, read_frame,
     reject_command_during_recovery, retry_until_or_shutdown,
@@ -30,7 +31,7 @@ const SPOT_BALANCE_TOLERANCE: f64 = 1e-8;
 
 impl Session {
     pub(super) async fn recover(&mut self, reason: String) -> Result<(), SessionEnd> {
-        eprintln!("{VENUE} connection lost ({reason}); recovering");
+        crate::events::connection_dropped(VENUE, &reason);
         let disconnected_events = self.orders.clear_queues_on_disconnect(now_timestamp_ns());
         if !disconnected_events.is_empty() {
             self.output.emit_all(disconnected_events);
@@ -47,7 +48,7 @@ impl Session {
         // meantime (and timing each rejected command locally).
         let socket = retry_until_or_shutdown(
             reconnect_deadline,
-            "OKX reconnect",
+            Attempt::Reconnect("OKX"),
             &mut self.commands,
             &self.output,
             VENUE,
@@ -98,7 +99,7 @@ impl Session {
         // dead-man switch re-arm so stale pre-recovery orders never enter `trade()`.
         self.reject_ready_commands()?;
         recovery.drained().map_err(session_fatal)?;
-        eprintln!("{VENUE} recovered");
+        crate::events::connection_restored(VENUE);
         Ok(())
     }
 
@@ -158,7 +159,11 @@ impl Session {
             let status = match self.rest.order_status(inst_id, &cl_ord_id).await {
                 Ok(status) => status,
                 Err(error) => {
-                    eprintln!("OKX recovery order {cl_ord_id}: {error}");
+                    crate::events::connection_recovery_failed(
+                        VENUE,
+                        "order query",
+                        format_args!("{cl_ord_id}: {error}"),
+                    );
                     continue;
                 }
             };
@@ -168,7 +173,11 @@ impl Session {
                     Some(ord_id) => match self.rest.fills_for_order(inst_id, ord_id).await {
                         Ok(fills) => Some(fills),
                         Err(error) => {
-                            eprintln!("OKX recovery fills {ord_id}: {error}");
+                            crate::events::connection_recovery_failed(
+                                VENUE,
+                                "trade history",
+                                format_args!("{ord_id}: {error}"),
+                            );
                             None
                         }
                     },

@@ -99,7 +99,7 @@ impl Switch {
             match result {
                 Ok(()) => self.armed(sent_at),
                 Err(error) => {
-                    eprintln!("Extended switch refresh failed, retrying: {error}");
+                    crate::events::dead_man_switch_refresh_failed(super::VENUE, &error);
                     self.attempt = None;
                     self.last_error = error;
                     self.next_at = Instant::now() + self.timings.retry;

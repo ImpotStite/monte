@@ -1,4 +1,6 @@
-use super::live::{CoinbaseLiveConfig, RecoveryLimits, spawn_live_venue_with};
+use super::live::{
+    CoinbaseLiveConfig, RecoveryLimits, Rest, cancel_all_resting, spawn_live_venue_with,
+};
 use super::signing::CoinbaseSigner;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -1278,4 +1280,94 @@ fn late_terminal_report_cannot_add_a_fill_after_cancellation() {
     row.cumulative_quantity = "2".into();
     assert!(orders.apply_order_update(&row, Stamp::Local(2)).is_err());
     assert_eq!(orders.expected_base_balance(), 1.);
+}
+
+/// The name and error of each event the last sweep logs, for orders `known`.
+fn final_sweep_events(
+    fake: &FakeCoinbase,
+    rest_url: &str,
+    known: &[&str],
+) -> Vec<(String, String)> {
+    let recording = crate::events::recording::Recording::start();
+    let config = fake.config();
+    let signer = CoinbaseSigner::new(&config.api_key_name, &config.private_key).unwrap();
+    let rest = Rest::new(rest_url, signer).unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(cancel_all_resting(
+            &rest,
+            PRODUCT_ID,
+            known.iter().map(|id| (*id).to_owned()).collect(),
+        ));
+    recording
+        .take()
+        .into_iter()
+        .map(|mut event| {
+            (
+                event.remove("event").unwrap(),
+                event.remove("error").unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Nothing tries again after the second round, so an order refused there is
+/// left resting, unless it was refused because it had already ended.
+#[test]
+fn a_cancel_refused_in_the_last_round_is_logged_as_left_resting() {
+    for (last, left_resting) in [("INTERNAL_ERROR", true), ("ORDER_ALREADY_FILLED", false)] {
+        let fake = FakeCoinbase::start();
+        {
+            let mut state = fake.state.lock().unwrap();
+            state.orders.insert(
+                "a".to_owned(),
+                FakeOrder {
+                    order_id: "a".to_owned(),
+                    client_order_id: "c".to_owned(),
+                    product_id: PRODUCT_ID.to_owned(),
+                    side: "BUY".to_owned(),
+                    status: "OPEN".to_owned(),
+                    filled_size: "0".to_owned(),
+                    avg_price: "0".to_owned(),
+                    total_fees: "0".to_owned(),
+                },
+            );
+            for reason in ["INTERNAL_ERROR", last] {
+                let result = json!({"success": false, "failure_reason": reason, "order_id": "a"});
+                state
+                    .cancel_overrides
+                    .push_back((200, json!({"results": [result]})));
+            }
+        }
+        let events = final_sweep_events(&fake, &fake.rest_url, &[]);
+        let mut expected = vec![("strategy.order.cancel_failed", "INTERNAL_ERROR")];
+        if left_resting {
+            expected.push(("strategy.order.left_resting", "a: INTERNAL_ERROR"));
+        }
+        let events: Vec<_> = events.iter().map(|(a, b)| (&**a, &**b)).collect();
+        assert_eq!(events, expected);
+    }
+}
+
+/// With no order IDs of our own, a failed listing ends the sweep at once.
+#[test]
+fn a_sweep_that_cannot_list_orders_is_logged_as_left_resting() {
+    let fake = FakeCoinbase::start();
+    let refused = "http://127.0.0.1:1";
+    let names = |known: &[&str]| -> Vec<String> {
+        let events = final_sweep_events(&fake, refused, known);
+        events.into_iter().map(|(name, _)| name).collect()
+    };
+    assert_eq!(names(&[]), ["strategy.order.left_resting"]);
+    // The known order is tried, then the second listing fails too.
+    assert_eq!(
+        names(&["a"]),
+        [
+            "strategy.order.cancel_failed",
+            "strategy.order.cancel_failed",
+            "strategy.order.left_resting",
+        ]
+    );
 }

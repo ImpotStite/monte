@@ -23,8 +23,8 @@
 
 use super::orders::{PolymarketOrderTracker, WsOrderMessage, WsTradeMessage};
 use super::rest::{
-    PolymarketMarketInfo, PolymarketRestClient, classify_cancel_reject, classify_submit_reject,
-    is_definitive_submit_reject, is_unmatched_fak,
+    CancelOrdersResponse, PolymarketMarketInfo, PolymarketRestClient, classify_cancel_reject,
+    classify_submit_reject, is_definitive_submit_reject, is_unmatched_fak,
 };
 use super::signing::{
     AMOY_CHAIN_ID, POLYGON_CHAIN_ID, PolymarketApiCredentials, PolymarketSignatureType,
@@ -32,6 +32,7 @@ use super::signing::{
 };
 use super::units::quantize_limit_order;
 use super::{DEFAULT_REST_URL, DEFAULT_USER_WS_URL};
+use crate::events::Attempt;
 use crate::live_session::{
     self, RecoveryLimits, SessionEnd, Socket, connect, drain_commands_after_fatal,
     drain_commands_during_recovery, retry_until_or_shutdown, send_json, send_text,
@@ -417,11 +418,12 @@ impl PolymarketWorker {
                     return;
                 }
                 SessionEnd::Disconnected(reason) => {
-                    eprintln!("{VENUE_NAME}: User WS disconnected ({reason}); recovering");
+                    crate::events::connection_dropped(VENUE_NAME, &reason);
                     self.untimed.drain(&output);
                     match self.recover(&mut commands, &mut output).await {
                         Ok(Some(new_socket)) => {
                             socket = new_socket;
+                            crate::events::connection_restored(VENUE_NAME);
                         }
                         Ok(None) => {
                             self.cancel_all_on_exit(false).await;
@@ -1086,7 +1088,7 @@ impl PolymarketWorker {
 
         let socket = match retry_until_or_shutdown(
             reconnect_deadline,
-            "Polymarket User WS reconnect",
+            Attempt::Reconnect("Polymarket"),
             commands,
             output,
             VENUE_NAME,
@@ -1116,12 +1118,29 @@ impl PolymarketWorker {
         if !force && !self.tracker.has_open_orders() && self.pending_ambiguous_submit.is_none() {
             return;
         }
-        let _ = self
+        let cancelled = self
             .rest
             .cancel_market_orders(
                 &self.info.definition.condition_id,
                 &self.info.definition.token_id,
             )
             .await;
+        match cancelled {
+            Ok(response) => log_refused_final_cancels(&response),
+            Err(error) => crate::events::order_left_resting(VENUE_NAME, &error),
+        }
+    }
+}
+
+/// A cancel-all can succeed and still refuse some orders. One refused because
+/// it has already filled or ended is not resting.
+pub(super) fn log_refused_final_cancels(response: &CancelOrdersResponse) {
+    for (id, reason) in &response.not_canceled {
+        if !matches!(
+            classify_cancel_reject(None, reason),
+            RejectReason::OrderAlreadyFilled | RejectReason::OrderNotLive(_)
+        ) {
+            crate::events::order_left_resting(VENUE_NAME, format_args!("{id}: {reason}"));
+        }
     }
 }

@@ -171,7 +171,8 @@ When a feed goes stale, the live runtime:
 1. marks the feed invalid, so no Actor quotes;
 2. cancels every open order, with action trigger `stale_feed`, because quotes
    left resting were priced from data the strategy can no longer see;
-3. logs `live feed <instrument> stale: data arrived <age>s old ...` and writes
+3. logs [`strategy.market_data.lost`](../operations/live-strategies.md#log-events)
+   with `feed <instrument> stale: data arrived <age>s old ...` and writes
    it as an error to the strategy log.
 
 Recovery:
@@ -255,8 +256,9 @@ coming; the silent-feed tests replay both.
 
 When a feed goes silent, the live runtime does what late data does: marks
 the feed stale, cancels every open order with action trigger `stale_feed`,
-and logs `live feed <instrument> stale: nothing arrived for <seconds>s (limit
-<limit>s); ...` as an error to the strategy log. It recovers the same way
+and logs [`strategy.market_data.lost`](../operations/live-strategies.md#log-events)
+with `feed <instrument> stale: nothing arrived for <seconds>s (limit <limit>s);
+...`, and that text as an error to the strategy log. It recovers the same way
 too, once a [qualifying update](#stale) arrives, logging `fresh again`. When that
 data is an on-chain recorder's minute snapshot, which the runtime does not
 apply, the strategy requotes in a cycle of its own (action trigger
@@ -369,7 +371,8 @@ When the strategy detects a publisher sequence gap, it takes three steps.
 
 1. treats the feed as invalid, so no Actor quotes;
 2. cancels every open order, with action trigger `feed_gap`;
-3. logs `live feed <instrument> lost <n> messages: publisher_sequence went from
+3. logs [`strategy.market_data.lost`](../operations/live-strategies.md#log-events)
+   with `feed <instrument> lost <n> messages: publisher_sequence went from
    <last> to <seen> on publisher_session_id <session>; ...` and writes it as
    an error to the strategy log.
 

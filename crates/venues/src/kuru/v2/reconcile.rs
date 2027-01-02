@@ -285,16 +285,19 @@ fn process_pending_confirms<R: Kuru2SlotReader>(
             pending.attempts += 1;
             if pending.attempts >= config.max_attempts {
                 match failure {
-                    None => eprintln!(
-                        "KURU2 market data reported order {order_id} (slot {slot}) gone, \
-                         but chain still shows it resting after {} RPC checks; keeping slot \
-                         reserved",
-                        pending.attempts
+                    None => crate::events::order_state_unknown(
+                        "kuru2",
+                        format_args!(
+                            "market data reported order {order_id} (slot {slot}) gone, but chain still shows it resting after {} RPC checks; keeping slot reserved",
+                            pending.attempts
+                        ),
                     ),
-                    Some(error) => eprintln!(
-                        "KURU2 failed to confirm order {order_id} (slot {slot}) gone via \
-                         RPC after {} attempts ({error}); keeping slot reserved",
-                        pending.attempts
+                    Some(error) => crate::events::order_state_unknown(
+                        "kuru2",
+                        format_args!(
+                            "failed to confirm order {order_id} (slot {slot}) gone via RPC after {} attempts ({error}); keeping slot reserved",
+                            pending.attempts
+                        ),
                     ),
                 }
                 true

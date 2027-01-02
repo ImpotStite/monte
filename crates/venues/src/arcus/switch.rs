@@ -69,7 +69,7 @@ impl Switch {
                     self.refresh_at = Instant::now() + REFRESH;
                 }
                 Err(error) if Instant::now() + RETRY < last_chance => {
-                    eprintln!("Arcus dead-man switch refresh failed, retrying: {error}");
+                    crate::events::dead_man_switch_refresh_failed(super::VENUE, &error);
                     self.refresh_at = Instant::now() + RETRY;
                 }
                 Err(error) => {

@@ -410,9 +410,9 @@ fn live_loop<V: LiveVenue>(
             Err(error) => {
                 stats.bad_envelopes += 1;
                 consecutive_bad_envelopes += 1;
-                eprintln!(
-                    "failed to parse market data envelope on {}: {error:#}",
-                    message.subject
+                monte_venues::events::market_data_parse_failed(
+                    &message.subject,
+                    format_args!("{error:#}"),
                 );
                 if consecutive_bad_envelopes >= MAX_CONSECUTIVE_BAD_ENVELOPES {
                     return Err(stop_after_feed_error(
@@ -525,7 +525,7 @@ fn stop_after_error<V: LiveVenue>(
     reason: &str,
     error: CliError,
 ) -> CliError {
-    eprintln!("live fatal error ({reason}): {error}; attempting graceful shutdown");
+    monte_venues::events::process_fatal_error(reason, &error);
     runtime
         .strategy_log
         .error(now_timestamp_ns(), format!("fatal {reason}: {error}"));
@@ -636,10 +636,7 @@ fn cancel_open_orders_for_shutdown<V: LiveVenue>(
     reason: &str,
 ) -> Result<Option<String>, CliError> {
     let grace = runtime.shutdown_grace();
-    eprintln!(
-        "live graceful shutdown requested ({reason}); canceling open orders for up to {}s",
-        grace.as_secs()
-    );
+    monte_venues::events::process_stopping(reason, grace);
     let deadline = instant_now() + grace;
     let mut first_error: Option<String> = None;
     let mut last_logged: Option<String> = None;
@@ -657,7 +654,7 @@ fn cancel_open_orders_for_shutdown<V: LiveVenue>(
                 let error = error.to_string();
                 // The same error again next round adds nothing to the log.
                 if last_logged.as_deref() != Some(error.as_str()) {
-                    eprintln!("live graceful shutdown ({reason}): {error}");
+                    monte_venues::events::order_cancel_failed(None, None, &error);
                     runtime
                         .strategy_log
                         .error(now_timestamp_ns(), format!("shutdown cancels: {error}"));
@@ -934,6 +931,8 @@ impl<V: LiveVenue> LiveRuntime<V> {
         }
         for instrument in self.feed_sequences.overdue_restarts(now_ns) {
             self.report_direct_problem(
+                Some(&instrument),
+                DataLostReason::Restarted,
                 format!(
                     "feed {instrument} has been receiving for two minutes since its recorder \
                      was lost, without its whole book or a new value; holding until then. If \
@@ -1500,6 +1499,16 @@ impl<V: LiveVenue> LiveRuntime<V> {
             cycles,
             &self.runner.engine.order_manager,
         ));
+        for cycle in cycles {
+            if let Some(OrderEvent::FillReversed {
+                internal_order_id,
+                fill_id,
+                ..
+            }) = &cycle.applied_order_event
+            {
+                fill_reversed(internal_order_id, fill_id);
+            }
+        }
         self.cancel_reject_policy.record_cycles(cycles);
     }
 

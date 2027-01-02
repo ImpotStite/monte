@@ -32,6 +32,7 @@
 //! are recorded as requested: the cancel-all already covers them.
 
 use super::{HANDSHAKE_TIMEOUT, Session, VENUE, cancel_all, open_session};
+use crate::events::Attempt;
 use crate::hellotrade::orders::{CancelAction, HelloTradeOrders};
 #[cfg(doc)]
 use crate::live_session::RecoveryLimits;
@@ -171,10 +172,7 @@ impl Rest {
 impl Session {
     /// Reconnect and settle every open order. An error ends the session.
     pub(super) async fn recover(&mut self, reason: String) -> Result<(), SessionEnd> {
-        eprintln!(
-            "HelloTrade connection lost ({reason}); reconnecting to settle {} open orders",
-            self.orders.open_orders().len()
-        );
+        crate::events::connection_dropped_with(VENUE, self.orders.open_orders().len(), &reason);
         // What is still queued never went out: those placements never
         // reached the venue, and the cancel-all covers those cancels.
         let now = now_timestamp_ns();
@@ -199,7 +197,7 @@ impl Session {
                 Interrupt::Shutdown => return Err(SessionEnd::Shutdown),
                 Interrupt::Failed(error) => return Err(fatal(error)),
                 Interrupt::Lost(reason) => {
-                    eprintln!("HelloTrade connection lost again ({reason}); reconnecting");
+                    crate::events::connection_reconnect_failed(VENUE, &reason);
                 }
             }
         };
@@ -210,10 +208,10 @@ impl Session {
         }
         recovery.drained().map_err(fatal)?;
         self.last_frame = Instant::now();
-        eprintln!(
-            "HelloTrade reconnected after {:.1}s; position {}",
-            started.elapsed().as_secs_f64(),
-            self.orders.position_text(self.orders.position())
+        crate::events::connection_restored_at(
+            VENUE,
+            started.elapsed(),
+            &self.orders.position_text(self.orders.position()),
         );
         Ok(())
     }
@@ -221,7 +219,7 @@ impl Session {
     /// Open a subscribed session and cancel every order on the instrument,
     /// retrying with backoff until `deadline`.
     async fn reconnect(&mut self, deadline: Instant) -> Result<(), SessionEnd> {
-        self.socket = retry_until(deadline, "HelloTrade reconnect", async || {
+        self.socket = retry_until(deadline, Attempt::Reconnect("HelloTrade"), async || {
             self.open_and_cancel_all().await
         })
         .await
@@ -285,7 +283,7 @@ impl Session {
                     continue;
                 }
                 Err(error) => {
-                    eprintln!("HelloTrade order history read failed: {error}");
+                    crate::events::connection_recovery_failed(VENUE, "order history", &error);
                     continue;
                 }
             };
@@ -325,8 +323,11 @@ impl Session {
             Ok(Ok(message)) if message["type"] == "massCanceled" => Ok(true),
             Ok(Ok(error)) => {
                 self.orders.spend_nonce(trader_order_id);
-                eprintln!(
-                    "HelloTrade order {trader_order_id} is not in the order history, and may have arrived: {error}"
+                crate::events::order_state_unknown(
+                    VENUE,
+                    format_args!(
+                        "order {trader_order_id} is not in the order history, and may have arrived: {error}"
+                    ),
                 );
                 Ok(false)
             }

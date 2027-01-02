@@ -137,7 +137,7 @@ impl RecoveryUpdates {
                     Ok(Some(text)) => self.push(&text).map_err(Interrupt::Failed)?,
                     Ok(None) => {}
                     Err(error) => {
-                        eprintln!("Extended lost recovery socket: {error}");
+                        crate::events::connection_reconnect_failed(super::VENUE, &error);
                         return Ok(None);
                     }
                 },

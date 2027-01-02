@@ -531,6 +531,12 @@ impl WorkerVenue {
             fatal: fatal_tx,
             stopped: false,
         };
+        // Let a test that records events see those its worker logs.
+        #[cfg(test)]
+        let run = {
+            let log = tracing::dispatcher::get_default(Clone::clone);
+            move |output| tracing::dispatcher::with_default(&log, || run(output))
+        };
         let worker = thread::Builder::new()
             .name(thread_name.to_owned())
             .spawn(move || run(output))

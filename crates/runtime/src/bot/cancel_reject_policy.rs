@@ -63,17 +63,13 @@ impl CancelRejectPolicy {
                 let count = self.counts.entry(internal_order_id.clone()).or_default();
                 *count += 1;
                 if *count == 3 && self.shutdown_reason.is_none() {
-                    eprintln!(
-                        "live cancel rejected 3 times for {internal_order_id}; requesting graceful shutdown"
-                    );
+                    monte_venues::events::order_cancel_refused(internal_order_id, 3);
                     self.shutdown_reason = Some(format!(
                         "cancel_rejected_threshold internal_order_id={internal_order_id} rejects=3"
                     ));
                 }
                 if *count >= 6 && self.stop_internal_order_id.is_none() {
-                    eprintln!(
-                        "live cancel rejected 6 times for {internal_order_id}; stopping immediately"
-                    );
+                    monte_venues::events::order_cancel_refused(internal_order_id, 6);
                     self.stop_internal_order_id = Some(internal_order_id.clone());
                 }
             }
@@ -115,9 +111,7 @@ impl CancelRejectPolicy {
         else {
             return;
         };
-        eprintln!(
-            "live cancel of {internal_order_id} refused as already filled 60s ago and its fill has not arrived; requesting graceful shutdown"
-        );
+        monte_venues::events::fill_missing(&internal_order_id, FILL_UNCONFIRMED_SHUTDOWN);
         self.shutdown_reason = Some(format!(
             "fill_unconfirmed internal_order_id={internal_order_id} seconds=60"
         ));

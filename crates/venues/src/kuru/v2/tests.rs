@@ -290,6 +290,50 @@ fn a_locally_answered_leg_times_its_own_action() {
     assert_eq!(timed, ["gone", "small"]);
 }
 
+/// Direct order entry has no final sweep, so orders still open at the end of
+/// shutdown are left resting. Through Relay, a sweep that fails leaves them so.
+#[test]
+fn orders_a_shutdown_leaves_open_are_logged() {
+    let recording = crate::events::recording::Recording::start();
+    let left_resting = |client: &mut KuruAsyncExecutionClient, open| {
+        let swept = client.sweep_after_shutdown(open);
+        let events = recording.take();
+        for event in &events {
+            assert_eq!(event["event"], "strategy.order.left_resting");
+            assert_eq!(event["venue"], "kuru2");
+        }
+        (swept.is_err(), events.len())
+    };
+    let connect = |rpc_url: String, relays| {
+        let config = KuruRpcTransactionClientConfig::new(rpc_url, format!("{:064x}", 1))
+            .with_chain_id(143)
+            .with_fees(100, 2);
+        let mut client = KuruRpcTransactionClient::try_new(config).unwrap();
+        client.kuru2_relays = relays;
+        KuruAsyncExecutionClient::new(client, params(&context(&[])))
+    };
+
+    let mut direct = connect("http://127.0.0.1:1".into(), vec![]);
+    assert_eq!(left_resting(&mut direct, false), (false, 0));
+    assert_eq!(left_resting(&mut direct, true), (false, 1));
+
+    // The block read succeeds, then the Relay session check fails.
+    let (rpc_url, server) = crate::mock_rpc::mock_rpc(vec![
+        (
+            "eth_getBlockByNumber",
+            json!({"result": {"number": "0x9", "timestamp": "0x64"}}),
+        ),
+        (
+            "eth_call",
+            json!({"error": {"code": -32000, "message": "rpc down"}}),
+        ),
+    ]);
+    let relays = vec![Kuru2Relay::for_test("http://127.0.0.1:1".into(), 3, 0)];
+    let mut relayed = connect(rpc_url, relays);
+    assert_eq!(left_resting(&mut relayed, false), (true, 1));
+    server.join().unwrap();
+}
+
 #[test]
 fn a_cancel_of_an_order_no_slot_holds_is_answered_without_a_send() {
     let context = context(&[]);
@@ -1797,9 +1841,9 @@ fn the_shutdown_sweep_cancels_an_order_whose_relay_reply_was_lost() {
     );
     lost_rpc_server.join().unwrap();
 
-    assert_eq!(client.sweep_after_shutdown().unwrap(), Some(1));
+    assert_eq!(client.sweep_after_shutdown(true).unwrap(), Some(1));
     // Swept once; a second shutdown path finds nothing to do.
-    assert_eq!(client.sweep_after_shutdown().unwrap(), None);
+    assert_eq!(client.sweep_after_shutdown(false).unwrap(), None);
     let rpc_params = rpc_server.join().unwrap();
     let max_slots = usize::from(slots::MAX_SLOTS);
     assert_eq!(rpc_params[0], json!(["finalized", false]));

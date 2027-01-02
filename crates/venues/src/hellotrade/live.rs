@@ -216,7 +216,7 @@ impl Session {
                 // still open when its grace ran out.
                 if self.orders.has_open_orders() {
                     if let Err(error) = self.cancel_all_on_socket().await {
-                        eprintln!("HelloTrade shutdown cancelAll failed: {error}");
+                        crate::events::order_left_resting(VENUE, &error);
                     }
                 }
                 let _ = self.socket.close(None).await;
@@ -231,9 +231,9 @@ impl Session {
                 };
                 if let Err(first) = cancelled {
                     if let Err(error) = self.cancel_all_on_new_session().await {
-                        eprintln!(
-                            "HelloTrade could not cancel resting orders ({first}; then {error}); \
-                             check the account by hand"
+                        crate::events::order_left_resting(
+                            VENUE,
+                            format_args!("{first}; then {error}"),
                         );
                     }
                 }

@@ -1,6 +1,7 @@
 //! One episode spans replacement sockets. Keep every observed account
 //! change until the ledger has incorporated it, even if the next query fails.
 use super::*;
+use crate::events::Attempt;
 use crate::qfex::recovery::Recovery;
 use crate::recovery::{Reply, Step};
 use tokio::time::timeout_at;
@@ -31,7 +32,7 @@ impl QfexSession {
             .map_err(|_| expired())?;
             match result {
                 Err(Interrupt::Lost(reason)) => {
-                    eprintln!("QFEX recovery socket lost: {reason}");
+                    crate::events::connection_reconnect_failed(crate::qfex::VENUE, &reason);
                     self.socket = None;
                     recovery.episode.lost().map_err(Interrupt::Failed)?;
                 }
@@ -71,7 +72,7 @@ impl QfexSession {
             Step::Connect => {
                 let result = retry_until_or_shutdown(
                     recovery.episode.deadline(),
-                    "QFEX Trade WS reconnect",
+                    Attempt::Reconnect(VENUE_NAME),
                     &mut self.commands,
                     &self.output,
                     VENUE_NAME,

@@ -35,7 +35,7 @@ async fn read<S: SweepSession>(
     totals: &mut HashMap<u64, u64>,
 ) -> Result<Reply, Interrupt> {
     if let Err(error) = session.cancel_symbol().await {
-        eprintln!("{} recovery sweep failed: {error}", S::VENUE);
+        crate::events::connection_recovery_failed(S::VENUE, "cancel", &error);
         return Ok(Reply::Failed);
     }
     // A modify can transfer a venue ID to its child. Resolve every ID
@@ -58,7 +58,7 @@ async fn read<S: SweepSession>(
             // nor a different order under the same client ID proves rejection.
             Ok(_) => return Ok(Reply::Failed),
             Err(error) => {
-                eprintln!("{} recovery query failed: {error}", S::VENUE);
+                crate::events::connection_recovery_failed(S::VENUE, "order query", &error);
                 return Ok(Reply::Failed);
             }
         }
@@ -102,14 +102,18 @@ pub(crate) async fn settle<S: SweepSession>(
                 Step::Position => match session.account().await {
                     Ok(reply) => reply,
                     Err(error) => {
-                        eprintln!("{} recovery account read failed: {error}", S::VENUE);
+                        crate::events::connection_recovery_failed(S::VENUE, "position", &error);
                         Reply::Failed
                     }
                 },
                 Step::Arm => match session.rearm().await {
                     Ok(()) => Reply::Armed,
                     Err(error) => {
-                        eprintln!("{} recovery re-arm failed: {error}", S::VENUE);
+                        crate::events::connection_recovery_failed(
+                            S::VENUE,
+                            "dead-man switch",
+                            &error,
+                        );
                         Reply::Failed
                     }
                 },

@@ -384,9 +384,12 @@ impl TxSender {
                 }
             }
             Err(error @ (SolanaError::Transport(_) | SolanaError::Decode(_))) => {
-                eprintln!(
-                    "Phoenix send of {} may have reached a node ({error}); its status decides",
-                    sent.signature
+                crate::events::order_state_unknown(
+                    VENUE,
+                    format_args!(
+                        "send of {} may have reached a node ({error}); its status decides",
+                        sent.signature
+                    ),
                 );
                 Broadcast::Accepted
             }
@@ -612,10 +615,10 @@ impl Session {
                     return;
                 }
                 SessionEnd::Disconnected(reason) => {
-                    eprintln!("Phoenix order entry disconnected: {reason}; reconnecting");
+                    crate::events::connection_dropped(VENUE, &reason);
                     self.socket = None;
                     match self.reconnect().await {
-                        Ok(()) => eprintln!("Phoenix order entry reconnected"),
+                        Ok(()) => crate::events::connection_restored(VENUE),
                         Err(Interrupt::Shutdown) => {
                             self.shutdown_cancel(false).await;
                             self.untimed.drain(&self.output);
@@ -873,7 +876,10 @@ impl Session {
             {
                 Ok(statuses) => statuses,
                 Err(error) => {
-                    eprintln!("Phoenix status poll failed: {error}");
+                    crate::events::order_state_unknown(
+                        VENUE,
+                        format_args!("status poll failed: {error}"),
+                    );
                     continue;
                 }
             };
@@ -970,9 +976,11 @@ impl Session {
                 .await
             {
                 SendOutcome::Sent { tx, .. } => sweeps.push(tx),
-                SendOutcome::Refused { reason, .. } => {
-                    eprintln!("Phoenix interim shutdown cancel-all failed: {reason:?}")
-                }
+                SendOutcome::Refused { reason, .. } => crate::events::order_cancel_failed(
+                    Some(VENUE),
+                    None,
+                    format_args!("{reason:?}"),
+                ),
             }
             Ok::<(), ()>(())
         };
@@ -994,16 +1002,19 @@ impl Session {
                     .await;
             };
             if tokio::time::timeout_at(deadline, settle).await.is_err() {
-                self.output.cleanup_failed(ExecutionError::new(format!(
+                let error = format!(
                     "Phoenix shutdown cannot verify {pending} outstanding placement transactions"
-                )));
+                );
+                // One can still land after the final cancel below.
+                crate::events::order_left_resting(VENUE, &error);
+                self.output.cleanup_failed(ExecutionError::new(error));
                 break;
             }
         }
         let cancel_limit = SHUTDOWN_CANCEL_LIMIT.min(self.shutdown_grace);
         if let Err(error) = sender.cancel_all_and_confirm(cancel_limit).await {
             let error = format!("Phoenix shutdown cancel-all failed: {error}");
-            eprintln!("{error}");
+            crate::events::order_left_resting(VENUE, &error);
             self.output.cleanup_failed(ExecutionError::new(error));
         }
         // Landing the final sweep does not order it after older signatures.

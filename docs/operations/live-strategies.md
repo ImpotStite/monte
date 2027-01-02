@@ -45,6 +45,7 @@ Related docs:
 - [Outputs & Logging](#outputs--logging)
   - [Output Files](#output-files)
   - [Strategy Log File](#strategy-log-file)
+  - [Log Events](#log-events)
 
 ## Launch Lifecycle
 
@@ -881,3 +882,73 @@ Each line is one JSON entry tagged with its batch `sequence`:
   each batch, never the trading loop. A full telemetry queue drops a whole batch
   (visible as a gap in `sequence`), and disk write failures log once without
   stopping trading.
+
+### Log Events
+
+The strategy process also logs to stderr. Set `MONTE_LOG_FORMAT=json` to write
+its events as JSON, for log search and alerts. Match alerts on `event`, not on
+the message: an event keeps its name when the message is reworded. For example,
+a strategy that could not cancel its orders logs:
+
+```json
+{"error":"request timed out","event":"strategy.order.left_resting","execution_mode":"live","level":"ERROR","message":"orders may still rest with nothing managing them; check the account by hand","strategy_id":"Strategy:test","target":"monte_venues::events","timestamp":"2027-01-01T00:00:00.000000Z","venue":"okx"}
+```
+
+**To page someone, match `level = "ERROR"` and `execution_mode = "live"`.** Every
+JSON line has an `execution_mode` (`live`, `live-sim` or `shadow-live`), and a
+`strategy_id` once the config is read. Without the mode, a failed `--live-sim`
+run looks the same as one trading real money. Offline simulation logs none of
+these events.
+
+| Event | Level | Fields | Meaning |
+| --- | --- | --- | --- |
+| `strategy.process.fatal_error` | ERROR | `error`, `reason` | The process hit an error. It is cancelling its orders, then exiting. |
+| `strategy.process.stopping` | INFO | `grace_seconds`, `reason` | The process is cancelling its orders before it exits, for up to `grace_seconds`. Follows `fatal_error` too. |
+| `strategy.process.failed` | ERROR | `error` | The process exited on an error, at startup or later. After a fatal error, `error` also says whether the shutdown completed. |
+| `strategy.connection.dropped` | WARN | `error`, `open_orders`, `venue` | The order entry connection was lost. Logged once per outage. |
+| `strategy.connection.reconnect_failed` | WARN | `error`, `venue` | An attempt to replace it failed, or the new connection was lost too. |
+| `strategy.connection.recovery_failed` | WARN | `error`, `step`, `venue` | A step of settling orders after an outage failed, such as reading the `position`. It is usually retried. |
+| `strategy.connection.restored` | INFO | `outage_seconds`, `position`, `venue` | The connection was replaced, and every order settled. |
+| `strategy.connection.rotate_failed` | WARN | `error`, `venue` | A planned reconnect, or a renewal of the key behind the connection, failed. The current connection still works. |
+| `strategy.order.left_resting` | ERROR | `error`, `venue` | The last attempt to cancel failed or was never confirmed, so orders may be open with nothing managing them. Check the account by hand. |
+| `strategy.order.cancel_refused` | ERROR | `order_id`, `rejects` | The venue keeps refusing to cancel an order. The process shuts down after 3 refusals and exits at once after 6. |
+| `strategy.order.cancel_failed` | WARN | `error`, `order_id`, `venue` | A cancel failed during shutdown. Another attempt or a check follows. |
+| `strategy.order.state_unknown` | WARN | `detail`, `venue` | The venue's answer about an order is missing or unclear. |
+| `strategy.fill.missing` | ERROR | `order_id`, `waited_seconds` | The venue said an order had filled, but the fill never arrived. The process shuts down. |
+| `strategy.fill.discarded` | ERROR | `detail`, `venue` | A KURU2 fill arrived but was not counted, so the position may be wrong. |
+| `strategy.fill.reversed` | WARN | `fill_id`, `order_id` | The venue cancelled a trade it had reported. The fill was taken back out of the position. |
+| `strategy.position.unconfirmed` | ERROR | `error`, `venue` | The process exited with no orders open, but could not confirm their last fills, so the position may be wrong. Check it by hand. |
+| `strategy.position.mismatch` | WARN | `detail`, `venue` | The KURU2 position or open orders differ from the chain's. If that persists, `process.fatal_error` follows. |
+| `strategy.position.check_failed` | WARN | `error`, `venue` | That check could not read the chain. |
+| `strategy.dead_man_switch.off` | WARN | `detail`, `venue` | The dead-man switch is off, so orders can outlive the process. |
+| `strategy.dead_man_switch.refresh_failed` | WARN | `error`, `venue` | The switch could not be postponed. It retries. |
+| `strategy.dead_man_switch.left_armed` | WARN | `error`, `venue` | The switch is still on after the process exits. It may cancel orders placed on the account since. |
+| `strategy.accounting.funding_skipped` | WARN | `detail`, `venue` | A funding payment could not be read, so PnL leaves it out. |
+| `strategy.accounting.fee_estimated` | WARN | `detail`, `venue` | The venue gave no usable fee for a fill. PnL uses an estimate, or zero on Based. |
+| `strategy.market_data.lost` | WARN | `detail`, `instrument`, `reason` | A feed is unusable for a `reason`, listed below. |
+| `strategy.market_data.parse_failed` | WARN | `error`, `subject` | A message from a recorder could not be read. |
+
+`reason` on `strategy.market_data.lost` takes only these values. The
+strategy cancels its open orders when a feed it was using becomes unusable:
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| `reason` | `stale` | Nothing arrived for too long, or what arrived was too old. A recorder that dies behind NATS shows up as this. |
+| `reason` | `gap` | Messages were missed on the way from the recorder. |
+| `reason` | `restarted` | The recorder restarted, and the feed is waiting for its book. |
+| `reason` | `recorder_lost` | The [direct connection](#reading-a-recorder-directly) to a recorder was lost. |
+| `reason` | `recorder_unavailable` | The recorder cannot be connected to directly. It keeps trying. |
+| `reason` | `nothing_received` | Connected to the recorder, but it has sent nothing for a market. |
+| `reason` | `backlog` | A `--live-sim` run fell too far behind the feed. |
+
+- **A dead-man switch** is a timer at the venue that cancels our orders if the
+  strategy process stops refreshing it, so a crash cannot leave them resting.
+- **A field that does not apply is left out.** For example, only some venues
+  report `open_orders` and `position`.
+- **Recorders log their own events**, under `market_data.`. See
+  [Log Events](recorder-setup/README.md#log-events) in the recorder guide. If a
+  recorder fails, it logs the cause there, and each strategy that depends on it
+  logs `strategy.market_data.lost`.
+- **Some lines are still plain text**, even with `MONTE_LOG_FORMAT=json`, such
+  as startup details, stdout, and an error in the command line itself, which
+  logs no event.

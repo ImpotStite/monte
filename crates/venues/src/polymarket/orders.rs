@@ -721,10 +721,17 @@ impl PolymarketOrderTracker {
                     }
                 }
                 if ours || self.seen_fills.iter().any(|(id, _)| id == trade_id) {
-                    self.failed_trades.entry(trade_id.to_owned()).or_insert_with(|| {
-                        eprintln!("Polymarket: trade {trade_id} reported FAILED, awaiting confirmation");
-                        Instant::now()
-                    });
+                    self.failed_trades
+                        .entry(trade_id.to_owned())
+                        .or_insert_with(|| {
+                            crate::events::order_state_unknown(
+                                crate::polymarket::VENUE,
+                                format_args!(
+                                    "trade {trade_id} reported FAILED, awaiting confirmation"
+                                ),
+                            );
+                            Instant::now()
+                        });
                 } else {
                     self.check_unknown_fill(trade_id, asset_id, trader_side, maker_orders)?;
                 }

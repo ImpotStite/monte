@@ -7,7 +7,8 @@
 
 use super::live::{
     PolymarketBalanceParams, PolymarketLiveConfig, PolymarketNetwork,
-    connect_polymarket_live_venue_with_limits, read_polymarket_wallet_balances,
+    connect_polymarket_live_venue_with_limits, log_refused_final_cancels,
+    read_polymarket_wallet_balances,
 };
 use super::signing::{PolymarketApiCredentials, PolymarketSignatureType};
 use crate::live_session::RecoveryLimits;
@@ -1651,4 +1652,25 @@ fn nex_restart_rejects_do_not_trigger_ambiguous_disconnect_recovery() {
         st.cancel_market_orders_calls, 0,
         "expected no recovery cancel-market-orders sweep"
     );
+}
+
+/// A cancel-all that succeeds can still refuse orders, which then rest with
+/// nothing managing them. One that has already ended does not.
+#[test]
+fn a_refused_final_cancel_is_logged_as_left_resting() {
+    let recording = crate::events::recording::Recording::start();
+    let response = serde_json::from_value(json!({
+        "canceled": ["0x1"],
+        "not_canceled": {
+            "0x2": "order already canceled",
+            "0x3": "order already matched",
+            "0x4": "temporary error",
+        },
+    }))
+    .unwrap();
+    log_refused_final_cancels(&response);
+    let events = recording.take();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["event"], "strategy.order.left_resting");
+    assert_eq!(events[0]["error"], "0x4: temporary error");
 }

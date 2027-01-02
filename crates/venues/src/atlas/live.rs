@@ -416,7 +416,7 @@ impl Session {
     /// `run()`, which then cancels whatever is left.
     async fn drain_on_shutdown(&mut self) {
         if let Err(error) = self.flush().await {
-            eprintln!("ATLAS shutdown flush failed: {error:?}");
+            crate::events::order_cancel_failed(Some(VENUE), None, format_args!("{error:?}"));
         }
         let deadline = Instant::now() + SHUTDOWN_GRACE;
         while self.orders.has_in_flight() {
@@ -611,10 +611,16 @@ impl Session {
             );
             match self.rest.send_tx(&signed.envelope_hex()).await {
                 Ok(Reply::Result(_)) | Ok(Reply::Error { code: 44, .. }) => {}
-                Ok(reply) => {
-                    eprintln!("ATLAS refused the cancel of {internal_order_id}: {reply:?}")
-                }
-                Err(error) => eprintln!("ATLAS cancel of {internal_order_id} failed: {error}"),
+                Ok(reply) => crate::events::order_cancel_failed(
+                    Some(VENUE),
+                    Some(internal_order_id.as_str()),
+                    format_args!("{reply:?}"),
+                ),
+                Err(error) => crate::events::order_cancel_failed(
+                    Some(VENUE),
+                    Some(internal_order_id.as_str()),
+                    &error,
+                ),
             }
         }
         let sweep = RestingAtlasSweep {
@@ -622,10 +628,7 @@ impl Session {
             orders: &mut self.orders,
         };
         if let Err(error) = sweep.sweep().await {
-            eprintln!(
-                "ATLAS could not sweep this writer's resting orders ({error}); check the \
-                 account by hand"
-            );
+            crate::events::order_left_resting(VENUE, &error);
         }
     }
 }

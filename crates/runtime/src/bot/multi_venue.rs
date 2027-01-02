@@ -70,6 +70,14 @@ impl LiveVenueSlot {
         }
     }
 
+    /// The venue's name in log events, which tell KURU2 from Kuru.
+    fn event_name(&self) -> String {
+        match self {
+            Self::Kuru2(_) => "kuru2".to_owned(),
+            _ => self.label(),
+        }
+    }
+
     fn gas_spent_mon(&self) -> f64 {
         match self {
             Self::Kuru2(venue) => venue.inner.client().inner().gas_spent().mon(),
@@ -101,14 +109,19 @@ impl LiveVenueSlot {
     /// `KuruAsyncExecutionClient::sweep_after_shutdown`). For a `Worker` venue
     /// with unresolved orders after shutdown grace expires, run its on-chain
     /// sweep hook so slow cancels do not leave resting orders unmanaged.
-    fn sweep_after_shutdown(&mut self, sweep_worker: bool) -> Result<Option<String>, CliError> {
+    /// `open_orders` is whether this venue may still have orders open.
+    fn sweep_after_shutdown(
+        &mut self,
+        open_orders: bool,
+        sweep_worker: bool,
+    ) -> Result<Option<String>, CliError> {
         match self {
             Self::Kuru2(venue) => {
                 let swept = venue
                     .inner
                     .client_mut()
                     .inner_mut()
-                    .sweep_after_shutdown()
+                    .sweep_after_shutdown(open_orders)
                     .map_err(|error| {
                         CliError::Live(format!("KURU2 shutdown sweep failed: {error}"))
                     })?;
@@ -241,10 +254,7 @@ impl MultiLiveVenue {
 
     fn set_aside(venue: &mut RoutedVenue, error: &ExecutionError) {
         if venue.failed.is_none() {
-            eprintln!(
-                "live shutdown: {} failed ({error}); continuing with the other venues' cancels",
-                venue.slot.label()
-            );
+            monte_venues::events::order_cancel_failed(Some(&venue.slot.event_name()), None, error);
             venue.failed = Some(error.to_string());
         }
     }
@@ -612,11 +622,11 @@ impl LiveVenue for MultiLiveVenue {
         let mut swept = Vec::new();
         let mut errors = Vec::new();
         for venue in &mut self.venues {
-            let sweep_worker = unresolved
-                .is_none_or(|instruments| instruments.contains(&venue.instrument))
-                || venue.failed.is_some()
-                || venue.slot.venue().check_health().is_err();
-            match venue.slot.sweep_after_shutdown(sweep_worker) {
+            let open_orders =
+                unresolved.is_none_or(|instruments| instruments.contains(&venue.instrument));
+            let sweep_worker =
+                open_orders || venue.failed.is_some() || venue.slot.venue().check_health().is_err();
+            match venue.slot.sweep_after_shutdown(open_orders, sweep_worker) {
                 Ok(Some(summary)) => swept.push(summary),
                 Ok(None) => {}
                 Err(error) => errors.push(error.to_string()),

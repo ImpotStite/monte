@@ -198,7 +198,7 @@ fn start(
 ) -> Result<(MarketDefinition, Session), String> {
     check_endpoint_url(&config.network.ws_url, EndpointTransport::WebSocket)?;
     if !config.dead_man_switch {
-        eprintln!("{VENUE}: WARNING: dead-man switch is off; a dead process leaves its orders");
+        crate::events::dead_man_switch_off(VENUE, "disabled in the config");
     }
     let rest = BitgetRest::new(&config.network.rest_url, config.credentials.clone())?;
     let definition = runtime.block_on(check_account(&rest, &config))?;
@@ -382,16 +382,16 @@ impl Session {
         // Disarmed only once Bitget lists no order on the contract.
         match self.sweep(Instant::now() + self.limits.settle).await {
             Ok(()) if self.config.dead_man_switch && self.orders.has_unconfirmed_placement() => {
-                eprintln!("{VENUE} unconfirmed placement, leaving the dead-man switch armed");
+                crate::events::dead_man_switch_left_armed(VENUE, "a placement is unconfirmed");
             }
             Ok(()) if self.config.dead_man_switch => {
                 self.finish_refresh().await;
                 if let Err(error) = self.rest.countdown_cancel_all(0).await {
-                    eprintln!("{VENUE} dead-man switch not disarmed: {}", error.text);
+                    crate::events::dead_man_switch_left_armed(VENUE, &error.text);
                 }
             }
             Ok(()) => {}
-            Err(error) => eprintln!("{VENUE}: WARNING: orders may rest, the switch armed: {error}"),
+            Err(error) => crate::events::order_left_resting(VENUE, &error),
         }
         if failed {
             drain_commands_after_fatal(&mut self.commands, &self.output).await;
@@ -498,7 +498,7 @@ impl Session {
 
     /// The new connection was lost before orders moved to it: try again later.
     fn lose_rotation(&mut self, reason: &str) {
-        eprintln!("{VENUE} rotation connection lost ({reason}); retrying later");
+        crate::events::connection_rotate_failed(VENUE, reason);
         self.rotation = Rotation::Waiting(Instant::now() + self.timing.rotation_retry);
     }
 

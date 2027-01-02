@@ -42,7 +42,9 @@ impl Streamed {
             Update::Fills(mut rows) => self.fills.append(&mut rows),
             Update::Funding(mut rows) => self.funding.append(&mut rows),
             // Nothing is posted on the new connection before trading resumes.
-            Update::Error(text) => eprintln!("Arcus error while recovering: {text}"),
+            Update::Error(text) => {
+                crate::events::connection_recovery_failed(super::VENUE, "stream", &text)
+            }
             Update::Connected { .. }
             | Update::Subscribed(_)
             | Update::Reply { .. }
@@ -74,7 +76,7 @@ impl Streamed {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    eprintln!("Arcus lost the connection while recovering: {error}");
+                    crate::events::connection_reconnect_failed(super::VENUE, &error);
                     return Ok(None);
                 }
             }

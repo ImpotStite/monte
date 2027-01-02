@@ -5,7 +5,9 @@ use super::{
     account::{Reply, err},
     definitions,
 };
-use crate::{live_session::*, resting_at_startup::*, units::DecimalStep, worker::*};
+use crate::{
+    events::UncleanShutdown, live_session::*, resting_at_startup::*, units::DecimalStep, worker::*,
+};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use monte_core::{
     ActionLifecycleTimestamps, InstrumentId, InternalOrderId, Side, TimeInForce, Timestamp,
@@ -683,7 +685,7 @@ impl Session {
             }
         }
     }
-    async fn shutdown(&mut self) -> Result<(), String> {
+    async fn shutdown(&mut self) -> Result<(), UncleanShutdown> {
         sweep(&self.a).await?;
         // After an ambiguous send the order can still enter matching until
         // rejectAfter. Sweep again if it arrived after the first cancellation.
@@ -694,35 +696,47 @@ impl Session {
             let open: Vec<Order> = self.a.open_orders().await?;
             if !open.iter().any(|o| o.market == self.a.market) {
                 self.a.verify_no_triggers().await?;
-                // Opposite missed fills can net to zero. Check each unresolved
-                // order as well as the net position after the sweep.
-                for (id, tracked) in &self.orders {
-                    if tracked.terminal.is_none() {
-                        let order: Order = self.a.read(&format!("{ORDERS}/{id}")).await?;
-                        if order.order_id != *id
-                            || order.market != self.a.market
-                            || !matches!(order.status.as_str(), "fullyfilled" | "canceled")
-                            || (amount(&order.filled_size)? - tracked.filled).abs()
-                                > self.size.value() * 0.01
-                        {
-                            return Err(format!("unreconciled Ondo order {id} at shutdown"));
-                        }
-                    }
-                }
-                let position = self.a.position().await?;
-                if (position - self.position).abs() > self.size.value() * 0.01
-                    || self.orders.values().any(|o| o.waiting_since.is_some())
-                {
-                    return Err("unreconciled Ondo fills at shutdown".into());
-                }
-                return Ok(());
+                return self.confirm_fills().await;
             }
             if attempt < 2 {
                 sweep(&self.a).await?;
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
         }
-        Err("Ondo orders remain after shutdown".into())
+        Err("Ondo orders remain after shutdown".to_owned().into())
+    }
+    /// With no orders listed as open, check that every fill was counted.
+    async fn confirm_fills(&self) -> Result<(), UncleanShutdown> {
+        let unconfirmed = UncleanShutdown::FillsUnconfirmed;
+        // Opposite missed fills can net to zero. Check each unresolved
+        // order as well as the net position after the sweep.
+        for (id, tracked) in &self.orders {
+            if tracked.terminal.is_none() {
+                let order: Order = self
+                    .a
+                    .read(&format!("{ORDERS}/{id}"))
+                    .await
+                    .map_err(unconfirmed)?;
+                let error = format!("unreconciled Ondo order {id} at shutdown");
+                if !matches!(order.status.as_str(), "fullyfilled" | "canceled") {
+                    return Err(UncleanShutdown::OrdersResting(error));
+                }
+                let filled = amount(&order.filled_size).map_err(unconfirmed)?;
+                if order.order_id != *id
+                    || order.market != self.a.market
+                    || (filled - tracked.filled).abs() > self.size.value() * 0.01
+                {
+                    return Err(unconfirmed(error));
+                }
+            }
+        }
+        let position = self.a.position().await.map_err(unconfirmed)?;
+        if (position - self.position).abs() > self.size.value() * 0.01
+            || self.orders.values().any(|o| o.waiting_since.is_some())
+        {
+            return Err(unconfirmed("unreconciled Ondo fills at shutdown".into()));
+        }
+        Ok(())
     }
     async fn run(mut self, socket: Socket) {
         if let Err(e) = self.listen(socket).await {
@@ -731,7 +745,8 @@ impl Session {
         let unsent = self.cancels.drain(..).map(|(cancel, _)| cancel).collect();
         self.out.answered_locally(&WorkerCommand::CancelAll(unsent));
         if let Err(e) = self.shutdown().await {
-            self.out.cleanup_failed(ExecutionError::new(e))
+            e.log(VENUE);
+            self.out.cleanup_failed(ExecutionError::new(e.to_string()))
         }
         drain_commands_after_fatal(&mut self.rx, &self.out).await;
     }

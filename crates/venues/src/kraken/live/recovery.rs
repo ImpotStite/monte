@@ -18,6 +18,7 @@
 //!    is fatal.
 
 use super::{Session, VENUE, open_session};
+use crate::events::Attempt;
 use crate::live_session::{
     SessionEnd, disconnected, drain_commands_during_recovery, fatal, read_frame,
     reject_command_during_recovery, retry_until_or_shutdown,
@@ -32,7 +33,7 @@ use tokio::time::{Instant, sleep};
 
 impl Session {
     pub(super) async fn recover(&mut self, reason: String) -> Result<(), SessionEnd> {
-        eprintln!("Kraken connection lost ({reason}); recovering");
+        crate::events::connection_dropped(VENUE, &reason);
         let oldest_open_secs = self.orders.oldest_open_unix_secs().unwrap_or_else(|| {
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -51,7 +52,7 @@ impl Session {
         let websocket_url = &self.websocket_url;
         let (token, socket) = retry_until_or_shutdown(
             reconnect_deadline,
-            "Kraken reconnect",
+            Attempt::Reconnect("Kraken"),
             &mut self.commands,
             &self.output,
             VENUE,
@@ -82,21 +83,30 @@ impl Session {
                 None => self.rest.cancel_order_by_cl_ord_id(cl_ord_id).await,
             };
             if let Err(error) = cancel_result {
-                eprintln!("Kraken recovery cancel {cl_ord_id} failed: {error}");
+                crate::events::connection_recovery_failed(
+                    VENUE,
+                    "cancel",
+                    format_args!("{cl_ord_id}: {error}"),
+                );
             }
         }
         match self.rest.open_orders(self.orders.units(), false).await {
             Ok(resting) => {
                 for order in resting {
                     if let Err(error) = self.rest.cancel_order_by_txid(&order.order_id).await {
-                        eprintln!(
-                            "Kraken recovery OpenOrders cancel {} failed: {error}",
-                            order.order_id
+                        crate::events::connection_recovery_failed(
+                            VENUE,
+                            "cancel",
+                            format_args!("{}: {error}", order.order_id),
                         );
                     }
                 }
             }
-            Err(error) => eprintln!("Kraken recovery OpenOrders sweep failed: {error}"),
+            Err(error) => crate::events::connection_recovery_failed(
+                VENUE,
+                "cancel",
+                format_args!("open orders: {error}"),
+            ),
         }
 
         // Settle tracked orders from TradesHistory and QueryOrders.
@@ -120,7 +130,7 @@ impl Session {
                         ))));
                     }
                     Err(error) => {
-                        eprintln!("Kraken recovery TradesHistory failed ({error}); retrying");
+                        crate::events::connection_recovery_failed(VENUE, "trade history", &error);
                         None
                     }
                 };
@@ -158,7 +168,11 @@ impl Session {
                                 ))));
                             }
                             Err(error) => {
-                                eprintln!("Kraken recovery QueryOrders failed ({error}); retrying");
+                                crate::events::connection_recovery_failed(
+                                    VENUE,
+                                    "order query",
+                                    &error,
+                                );
                                 query_failed = true;
                             }
                         }
@@ -176,8 +190,10 @@ impl Session {
                                     ))));
                                 }
                                 Err(error) => {
-                                    eprintln!(
-                                        "Kraken recovery order lookup ({cl_ord_id}) failed ({error}); retrying"
+                                    crate::events::connection_recovery_failed(
+                                        VENUE,
+                                        "order query",
+                                        format_args!("{cl_ord_id}: {error}"),
                                     );
                                     query_failed = true;
                                     break;
@@ -265,7 +281,7 @@ impl Session {
                         // so stale pre-recovery orders never enter `trade()`.
                         self.reject_pending_commands()?;
                         recovery.drained().map_err(fatal)?;
-                        eprintln!("Kraken recovered; base balance confirmed");
+                        crate::events::connection_restored(VENUE);
                         return Ok(());
                     }
                     Ok(false) => {}

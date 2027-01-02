@@ -31,10 +31,18 @@ pub(super) async fn cancel_all_open_orders(state: &mut SessionState, output: &mu
                         .on_cancel_accepted(&internal_id, &resp, now_timestamp_ns())
                     {
                         Ok(events) => output.emit_all(events),
-                        Err(error) => eprintln!("Kalshi cleanup cancel {vid} failed: {error}"),
+                        Err(error) => crate::events::order_cancel_failed(
+                            Some(crate::kalshi::VENUE),
+                            Some(&vid),
+                            &error,
+                        ),
                     }
                 }
-                Err(e) => eprintln!("Kalshi cleanup cancel {vid} failed: {}", e.summary()),
+                Err(e) => crate::events::order_cancel_failed(
+                    Some(crate::kalshi::VENUE),
+                    Some(&vid),
+                    e.summary(),
+                ),
             }
         }
         // A lost create or amend reply can leave two quick listings equally stale.
@@ -69,6 +77,6 @@ pub(super) async fn cancel_all_open_orders(state: &mut SessionState, output: &mu
         "Kalshi shutdown could not verify cleanup on {}: {failure}",
         config.ticker
     );
-    eprintln!("{message}");
+    crate::events::order_left_resting(crate::kalshi::VENUE, &message);
     output.stop(ExecutionError::new(message));
 }

@@ -455,10 +455,13 @@ impl Session {
             .cancel_all(self.category, &self.orders.units().symbol)
             .await
         {
-            eprintln!(
-                "Bybit cancel-all sweep failed on {} {}: {error}",
-                self.category.as_str(),
-                self.orders.units().symbol
+            crate::events::order_left_resting(
+                VENUE,
+                format_args!(
+                    "{} {}: {error}",
+                    self.category.as_str(),
+                    self.orders.units().symbol
+                ),
             );
         }
     }

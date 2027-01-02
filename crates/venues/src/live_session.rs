@@ -7,6 +7,7 @@
 //! Each venue keeps its own session loop and recovery: how it pings, batches
 //! requests, settles orders, and cancels on a fatal all differ.
 
+use crate::events::Attempt;
 use crate::worker::{CommandQueue, WorkerCommand, WorkerOutput, WorkerVenue, now_timestamp_ns};
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use monte_execution::{ExecutionError, RejectReason};
@@ -245,7 +246,7 @@ impl Default for RecoveryLimits {
 /// retry would still start before `deadline`; then its last error.
 pub(crate) async fn retry_until<T>(
     deadline: Instant,
-    what: &str,
+    purpose: Attempt<'_>,
     mut attempt: impl AsyncFnMut() -> Result<T, String>,
 ) -> Result<T, String> {
     let mut retry = FIRST_RETRY;
@@ -253,7 +254,7 @@ pub(crate) async fn retry_until<T>(
         match attempt().await {
             Ok(value) => return Ok(value),
             Err(error) if Instant::now() + retry < deadline => {
-                eprintln!("{what} failed ({error}); retrying in {retry:?}");
+                purpose.failed(&error);
                 sleep(retry).await;
                 retry = (retry * 2).min(LAST_RETRY);
             }
@@ -267,7 +268,7 @@ pub(crate) async fn retry_until<T>(
 /// venue (`commands` closes).
 pub(crate) async fn retry_until_or_shutdown<T>(
     deadline: Instant,
-    what: &str,
+    purpose: Attempt<'_>,
     commands: &mut mpsc::Receiver<WorkerCommand>,
     output: &WorkerOutput,
     venue: &str,
@@ -280,7 +281,7 @@ pub(crate) async fn retry_until_or_shutdown<T>(
                 reject_command_during_recovery(command, output, venue);
             }
         } => None,
-        result = retry_until(deadline, what, attempt) => Some(result),
+        result = retry_until(deadline, purpose, attempt) => Some(result),
     }
 }
 
@@ -351,7 +352,7 @@ pub(crate) fn position_confirmed(
         ))),
         Ok(_) => Ok(false),
         Err(error) => {
-            eprintln!("{venue} account read failed: {error}");
+            crate::events::connection_recovery_failed(venue, "position", &error);
             Ok(false)
         }
     }
@@ -385,7 +386,7 @@ pub(crate) fn balance_confirmed(
         ))),
         Ok(_) => Ok(false),
         Err(error) => {
-            eprintln!("{venue} balance read failed: {error}");
+            crate::events::connection_recovery_failed(venue, "position", &error);
             Ok(false)
         }
     }
@@ -755,7 +756,7 @@ mod tests {
                 .unwrap();
             let outcome = rt.block_on(retry_until_or_shutdown(
                 Instant::now() + Duration::from_secs(10),
-                "test retry",
+                Attempt::Reconnect("Test"),
                 &mut rx,
                 &output,
                 "Test",

@@ -45,9 +45,12 @@ fn read_receipt(
         }
         if log.topic0.eq_ignore_ascii_case(BOOK_UPDATES_PACKED_TOPIC0) {
             let Ok(updates) = decode_book_updates(&log.data) else {
-                eprintln!(
-                    "KURU2 receipt {}: undecodable BookUpdatesPacked",
-                    receipt.tx_hash
+                crate::events::order_state_unknown(
+                    "kuru2",
+                    format_args!(
+                        "undecodable BookUpdatesPacked in receipt {}",
+                        receipt.tx_hash
+                    ),
                 );
                 continue;
             };
@@ -74,9 +77,9 @@ fn read_receipt(
             }
         } else if log.topic0.eq_ignore_ascii_case(TRADES_PACKED_TOPIC0) {
             let Ok(trades) = decode_trades(&log.data) else {
-                eprintln!(
-                    "KURU2 receipt {}: undecodable TradesPacked",
-                    receipt.tx_hash
+                crate::events::order_state_unknown(
+                    "kuru2",
+                    format_args!("undecodable TradesPacked in receipt {}", receipt.tx_hash),
                 );
                 continue;
             };

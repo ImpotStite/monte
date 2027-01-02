@@ -2938,6 +2938,7 @@ fn kraken_futures_unbound_trade_blocks_later_orders_until_ack() {
 
 #[test]
 fn kraken_futures_empty_snapshot_alone_cannot_prove_cancellation() {
+    let recording = crate::events::recording::Recording::start();
     let fake = FakeKraken::start();
     let mut venue = connect_futures(&fake).unwrap();
     venue.submit(futures_submit("a", 0.005)).unwrap();
@@ -2946,6 +2947,11 @@ fn kraken_futures_empty_snapshot_alone_cannot_prove_cancellation() {
     assert_eq!(poll_events_until(&mut venue, 1).len(), 1);
     let error = venue.verify_shutdown().unwrap_err();
     assert!(error.message().contains("accounting incomplete"), "{error}");
+    // The account shows no open orders, so only the position is in doubt.
+    let events = recording.take();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["event"], "strategy.position.unconfirmed");
+    assert_eq!(events[0]["venue"], "kraken_futures");
 }
 
 #[test]

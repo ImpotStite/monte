@@ -37,6 +37,8 @@ impl<V: LiveVenue> LiveRuntime<V> {
             }
             DirectEvent::Unavailable { path, error } => {
                 self.report_direct_problem(
+                    None,
+                    DataLostReason::RecorderUnavailable,
                     format!(
                         "cannot read market data directly from {}: {error}; still trying, and \
                          its feeds stay invalid until then",
@@ -48,6 +50,8 @@ impl<V: LiveVenue> LiveRuntime<V> {
             }
             DirectEvent::Quiet { path, subject } => {
                 self.report_direct_problem(
+                    None,
+                    DataLostReason::NothingReceived,
                     format!(
                         "nothing has arrived on {subject} since connecting to {}: check that \
                          its recorder records that market, on that channel",
@@ -74,8 +78,14 @@ impl<V: LiveVenue> LiveRuntime<V> {
         self.restart_feeds(&instruments, &reason, now)
     }
 
-    pub(super) fn report_direct_problem(&mut self, message: String, now: u64) {
-        eprintln!("live {message}");
+    pub(super) fn report_direct_problem(
+        &mut self,
+        instrument: Option<&InstrumentId>,
+        reason: DataLostReason,
+        message: String,
+        now: u64,
+    ) {
+        market_data_lost(instrument.map(InstrumentId::as_str), reason, &message);
         self.strategy_log.error(now, message);
     }
 
@@ -94,6 +104,8 @@ impl<V: LiveVenue> LiveRuntime<V> {
                 .set_feed_gapped(instrument, true);
             report_feed_hold(
                 &FeedHold {
+                    instrument: instrument.clone(),
+                    reason: DataLostReason::RecorderLost,
                     message: format!(
                         "feed {instrument} {reason}; cancelling open orders and holding until \
                          it has a new book"

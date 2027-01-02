@@ -346,14 +346,14 @@ impl Session {
         match end {
             SessionEnd::Shutdown => {
                 if let Err(error) = self.rest.cancel_all_open_orders().await {
-                    eprintln!("Binance shutdown cancel_all_open_orders failed: {error}");
+                    crate::events::order_left_resting(VENUE, &error);
                 }
                 self.untimed.drain(&self.output);
             }
             SessionEnd::Fatal { error, .. } => {
                 self.output.stop(error);
                 if let Err(cancel_error) = self.rest.cancel_all_open_orders().await {
-                    eprintln!("Binance fatal cancel_all_open_orders failed: {cancel_error}");
+                    crate::events::order_left_resting(VENUE, &cancel_error);
                 }
                 self.untimed.drain(&self.output);
                 self.drain_after_fatal().await;
@@ -441,10 +441,7 @@ impl Session {
                                 if keepalive_failures >= MAX_KEEPALIVE_FAILURES {
                                     return disconnected(error);
                                 }
-                                eprintln!(
-                                    "Binance listenKey keepalive retry {keepalive_failures}/\
-                                     {MAX_KEEPALIVE_FAILURES} failed: {error}"
-                                );
+                                crate::events::connection_rotate_failed(VENUE, format_args!("listen key keepalive retry {keepalive_failures}/{MAX_KEEPALIVE_FAILURES}: {error}"));
                             }
                         }
                     }
@@ -464,7 +461,7 @@ impl Session {
                         Ok(Some(end)) => return end,
                         Err(error) => {
                             rotation.as_mut().reset(Instant::now() + ROTATION_RETRY_FAILED);
-                            eprintln!("Binance planned reconnect failed (will retry): {error}");
+                            crate::events::connection_rotate_failed(VENUE, &error);
                         }
                     }
                 }
@@ -477,9 +474,7 @@ impl Session {
                         Err(error) => {
                             keepalive_needed = true;
                             keepalive_failures = 1;
-                            eprintln!(
-                                "Binance listenKey keepalive failed (will retry): {error}"
-                            );
+                            crate::events::connection_rotate_failed(VENUE, format_args!("listen key keepalive: {error}"));
                         }
                     }
                 }

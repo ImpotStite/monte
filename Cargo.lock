@@ -1934,6 +1934,8 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tonic",
+ "tracing",
+ "tracing-subscriber",
  "zeroize",
 ]
 

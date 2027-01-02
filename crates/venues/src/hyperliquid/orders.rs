@@ -1061,9 +1061,9 @@ impl HyperliquidOrders {
                 ))
             })?;
             if self.recovery_book.observe_untracked(oid) {
-                eprintln!(
-                    "Hyperliquid unexpected open order {oid} on {}",
-                    self.units.coin
+                crate::events::order_state_unknown(
+                    crate::hyperliquid::VENUE,
+                    format_args!("unexpected open order {oid} on {}", self.units.coin),
                 );
             }
         } else if let Some(oid) = update.oid {

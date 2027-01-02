@@ -270,11 +270,14 @@ impl<C> KuruLiveSafetyVenue<C> {
         self.held_fills.retain(|entry| {
             let keep = wall_now_ns.saturating_sub(entry.held_at_ns) <= KURU2_HELD_FILL_NS;
             if !keep {
-                eprintln!(
-                    "KURU2 dropping fill {} of our order {}: no acceptance named it within {}s",
-                    entry.fill.fill_id,
-                    entry.fill.venue_order_id,
-                    KURU2_HELD_FILL_NS / 1_000_000_000
+                monte_venues::events::fill_discarded(
+                    "kuru2",
+                    format_args!(
+                        "fill {} of our order {}: no acceptance named it within {}s",
+                        entry.fill.fill_id,
+                        entry.fill.venue_order_id,
+                        KURU2_HELD_FILL_NS / 1_000_000_000
+                    ),
                 );
             }
             keep
@@ -292,8 +295,11 @@ impl<C> KuruLiveSafetyVenue<C> {
             }));
         if self.held_fills.len() > KURU2_MAX_HELD_FILLS {
             let drop_count = self.held_fills.len() - KURU2_MAX_HELD_FILLS;
-            eprintln!(
-                "KURU2 held fills exceeded cap {KURU2_MAX_HELD_FILLS}; dropping {drop_count} oldest"
+            monte_venues::events::fill_discarded(
+                "kuru2",
+                format_args!(
+                    "held fills exceeded cap {KURU2_MAX_HELD_FILLS}; dropping {drop_count} oldest"
+                ),
             );
             self.held_fills.drain(..drop_count);
         }
@@ -360,7 +366,7 @@ impl<C> KuruLiveSafetyVenue<C> {
                      inconsistent with order limit price {limit_price}",
                     fill.fill_id, fill.price, fill.fee_quote
                 );
-                eprintln!("{message}");
+                monte_venues::events::fill_discarded("kuru2", &message);
                 self.rejected_fill
                     .get_or_insert_with(|| ExecutionError::new(message));
                 continue;

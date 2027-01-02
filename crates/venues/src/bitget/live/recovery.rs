@@ -9,6 +9,7 @@
 
 use super::rest::{CATEGORY, name, with_backoff};
 use super::{DEAD_MAN_SWITCH_SECS, Rotation, Session, VENUE, open_session};
+use crate::events::Attempt;
 use crate::live_session::{
     SessionEnd, drain_commands_during_recovery, fatal, reject_command_during_recovery,
     retry_until_or_shutdown,
@@ -28,7 +29,7 @@ fn give_up(message: String) -> SessionEnd {
 
 impl Session {
     pub(super) async fn recover(&mut self, reason: String) -> Result<(), SessionEnd> {
-        eprintln!("{VENUE} connection lost ({reason}); recovering");
+        crate::events::connection_dropped(VENUE, &reason);
         // What the new connection reports while this runs asks for another.
         self.orders.needs_recovery = None;
         self.rotation = Rotation::Waiting(Instant::now());
@@ -41,7 +42,7 @@ impl Session {
         let (config, limit) = (self.config.clone(), self.timing.handshake);
         let opened = retry_until_or_shutdown(
             Instant::now() + self.limits.reconnect,
-            "Bitget reconnect",
+            Attempt::Reconnect(VENUE),
             &mut self.commands,
             &self.output,
             VENUE,
@@ -58,7 +59,7 @@ impl Session {
         timeout_at(deadline, self.reconcile(deadline))
             .await
             .map_err(|_| give_up("recovery deadline exceeded".to_owned()))??;
-        eprintln!("{VENUE} recovered");
+        crate::events::connection_restored(VENUE);
         Ok(())
     }
 
@@ -121,8 +122,12 @@ impl Session {
         let all = async || self.rest.cancel_symbol_orders(symbol).await;
         match with_backoff(deadline, false, all).await {
             Ok(refused) if refused.is_empty() => {}
-            Ok(refused) => eprintln!("{VENUE} sweep: refused {refused:?}"),
-            Err(error) => eprintln!("{VENUE} sweep: {}", error.text),
+            Ok(refused) => crate::events::order_cancel_failed(
+                Some(VENUE),
+                None,
+                format_args!("refused {refused:?}"),
+            ),
+            Err(error) => crate::events::order_cancel_failed(Some(VENUE), None, &error.text),
         }
         loop {
             let list = async || self.rest.open_orders(CATEGORY, Some(symbol)).await;
@@ -137,7 +142,7 @@ impl Session {
             if Instant::now() >= deadline {
                 return Err(problem);
             }
-            eprintln!("{VENUE} sweep: {problem}");
+            crate::events::order_cancel_failed(Some(VENUE), None, &problem);
             sleep(self.limits.poll).await;
         }
     }
@@ -155,13 +160,15 @@ impl Session {
                     still_open.extend(info.iter().map(|row| name(CATEGORY, row)));
                 }
                 Ok(_) => {}
-                Err(error) => eprintln!("{VENUE} recovery read failed: {error}"),
+                Err(error) => {
+                    crate::events::connection_recovery_failed(VENUE, "order query", &error)
+                }
             }
         }
         if !still_open.is_empty()
             && let Err(error) = self.rest.cancel_orders(&still_open, deadline).await
         {
-            eprintln!("{VENUE} recovery: {error}");
+            crate::events::connection_recovery_failed(VENUE, "cancel", &error);
         }
         Ok(())
     }

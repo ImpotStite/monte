@@ -246,7 +246,10 @@ impl BybitOrders {
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|v| v.is_finite());
         let (Some(exec_id), Some(paid)) = (non_empty_str(&item["execId"]), paid) else {
-            eprintln!("Bybit funding without a valid execId and execFee, not counted: {item}");
+            crate::events::funding_skipped(
+                crate::bybit::VENUE,
+                format_args!("no valid execId and execFee: {item}"),
+            );
             return;
         };
         if self.record_exec_id(exec_id) {

@@ -27,6 +27,7 @@
 use super::{
     DEAD_MAN_SWITCH_TIMEOUT, HANDSHAKE_TIMEOUT, Session, VENUE, expect_post_reply, open_session,
 };
+use crate::events::Attempt;
 use crate::hyperliquid::orders::{CancelAction, GroupPlan};
 use crate::live_session::{
     Interrupt, SessionEnd, Socket, fatal, position_confirmed, read_frame, retry_until, send_text,
@@ -69,9 +70,10 @@ struct Staged {
 impl Session {
     /// Reconnect and settle every open order. An error ends the session.
     pub(super) async fn recover(&mut self, reason: String) -> Result<(), SessionEnd> {
-        eprintln!(
-            "Hyperliquid connection lost ({reason}); reconnecting to settle {} open orders",
-            self.orders.open_orders().len() + self.orders.unexpected_oids().count()
+        crate::events::connection_dropped_with(
+            VENUE,
+            self.orders.open_orders().len() + self.orders.unexpected_oids().count(),
+            &reason,
         );
         let lost = self.orders.lose_connection(now_timestamp_ns());
         self.untimed.drain(&self.output);
@@ -89,7 +91,7 @@ impl Session {
             .cancel_oids(&mut self.orders, &oids, self.limits.poll)
             .await
         {
-            eprintln!("Hyperliquid unexpected order cancel failed: {error}");
+            crate::events::connection_recovery_failed(VENUE, "cancel", &error);
         }
         loop {
             self.reconnect(episode.deadline()).await?;
@@ -101,7 +103,7 @@ impl Session {
                 Interrupt::Shutdown => return Err(SessionEnd::Shutdown),
                 Interrupt::Failed(error) => return Err(connected_failure(error)),
                 Interrupt::Lost(reason) => {
-                    eprintln!("Hyperliquid connection lost again ({reason}); reconnecting");
+                    crate::events::connection_reconnect_failed(VENUE, &reason);
                     self.orders.lose_connection(now_timestamp_ns());
                     episode.lost().map_err(fatal)?;
                 }
@@ -111,10 +113,10 @@ impl Session {
         self.settling_orders = false;
         debug_assert_eq!(episode.step, None);
         self.last_frame = Instant::now();
-        eprintln!(
-            "Hyperliquid reconnected after {:.1}s; position {}",
-            started.elapsed().as_secs_f64(),
-            self.orders.position_text(self.orders.position())
+        crate::events::connection_restored_at(
+            VENUE,
+            started.elapsed(),
+            &self.orders.position_text(self.orders.position()),
         );
         Ok(())
     }
@@ -138,7 +140,7 @@ impl Session {
     /// backoff until `deadline`.
     async fn reconnect(&mut self, deadline: Instant) -> Result<(), SessionEnd> {
         // Preserve updates even if a later step of the handshake fails.
-        let socket = retry_until(deadline, "Hyperliquid reconnect", async || {
+        let socket = retry_until(deadline, Attempt::Reconnect("Hyperliquid"), async || {
             self.open_and_cancel_all().await
         })
         .await;
@@ -227,10 +229,16 @@ impl Session {
                     );
                     self.orders.record_invalidation(keys);
                 }
-                Ok(_) => eprintln!("Hyperliquid recovery noop unexpected response nonce={nonce}"),
-                Err(error) => {
-                    eprintln!("Hyperliquid recovery noop unconfirmed nonce={nonce}: {error}")
-                }
+                Ok(_) => crate::events::connection_recovery_failed(
+                    VENUE,
+                    "nonce invalidation",
+                    format_args!("unexpected response for nonce {nonce}"),
+                ),
+                Err(error) => crate::events::connection_recovery_failed(
+                    VENUE,
+                    "nonce invalidation",
+                    format_args!("nonce {nonce}: {error}"),
+                ),
             }
         }
         Ok(())
@@ -238,7 +246,7 @@ impl Session {
 
     async fn sweep_during_read(&mut self) {
         if let Err(error) = self.recovery_sweep().await {
-            eprintln!("Hyperliquid recovery sweep failed: {error}");
+            crate::events::connection_recovery_failed(VENUE, "cancel", &error);
         }
     }
 
@@ -272,7 +280,7 @@ impl Session {
             self.protected_info(&mut schedule, request)
                 .await
                 .map_err(|error| {
-                    eprintln!("Hyperliquid order history read failed: {error}");
+                    crate::events::connection_recovery_failed(VENUE, "order history", &error);
                 })
                 .ok()
         } else {
@@ -296,11 +304,16 @@ impl Session {
                     }
                     Err(error) => return Err(Interrupt::Failed(error)),
                 },
-                Err(error) => eprintln!("Hyperliquid order status read failed: {error}"),
+                Err(error) => {
+                    crate::events::connection_recovery_failed(VENUE, "order query", &error)
+                }
             }
         }
         if !unknown.is_empty() {
-            eprintln!("Hyperliquid recovery unknown placement IDs: {unknown:?}");
+            crate::events::order_state_unknown(
+                VENUE,
+                format_args!("unknown placement IDs: {unknown:?}"),
+            );
         }
         self.invalidate_unknown(&mut schedule, &unknown, None)
             .await?;
@@ -331,8 +344,9 @@ impl Session {
                     if let Some(plan) = plan {
                         let missing = self.orders.missing_from_history(plan);
                         if !missing.is_empty() {
-                            eprintln!(
-                                "Hyperliquid recovery requests missing from history: {missing:?}"
+                            crate::events::order_state_unknown(
+                                VENUE,
+                                format_args!("requests missing from history: {missing:?}"),
                             );
                         }
                         unknown.extend(missing);
@@ -346,7 +360,7 @@ impl Session {
                 }
             }
             Err(error) => {
-                eprintln!("Hyperliquid fill history read failed: {error}");
+                crate::events::connection_recovery_failed(VENUE, "trade history", &error);
             }
         }
         Ok(None)
@@ -449,7 +463,7 @@ impl Session {
             if actions.contains(&Action::CancelMarket)
                 && let Err(error) = self.recovery_sweep().await
             {
-                eprintln!("Hyperliquid recovery sweep failed: {error}");
+                crate::events::connection_recovery_failed(VENUE, "cancel", &error);
             }
             self.wait_for_retry(&mut delay, episode.deadline(), heartbeat)
                 .await?;
@@ -471,7 +485,7 @@ impl Session {
                     false
                 }
                 Err(error) => {
-                    eprintln!("Hyperliquid recovery sweep failed: {error}");
+                    crate::events::connection_recovery_failed(VENUE, "cancel", &error);
                     false
                 }
             };
@@ -530,7 +544,7 @@ impl Session {
                 return Ok(true);
             }
             if let Err(error) = read {
-                eprintln!("Hyperliquid account read failed: {error}");
+                crate::events::connection_recovery_failed(VENUE, "position", &error);
             }
             self.wait_for_retry(&mut delay, episode.deadline(), heartbeat)
                 .await?;
@@ -598,7 +612,7 @@ impl Session {
                     // An empty intermediate snapshot cannot replace the final
                     // check after position confirmation.
                     if let Err(error) = self.recovery_sweep().await {
-                        eprintln!("Hyperliquid recovery sweep failed: {error}");
+                        crate::events::connection_recovery_failed(VENUE, "cancel", &error);
                     }
                     next_sweep.as_mut().reset(Instant::now() + self.limits.poll);
                 }

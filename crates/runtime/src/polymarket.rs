@@ -120,8 +120,9 @@ pub fn build_polymarket_live_venue(
 
     let enable_heartbeats = venue.enable_heartbeats.unwrap_or(true);
     if !enable_heartbeats {
-        eprintln!(
-            "warning: Polymarket heartbeats disabled, resting orders can outlive the process"
+        monte_venues::events::dead_man_switch_off(
+            "polymarket",
+            "heartbeats disabled in the config",
         );
     }
     let (live, info) = connect_polymarket_live_venue(PolymarketLiveConfig {

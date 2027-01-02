@@ -35,10 +35,10 @@ impl Book {
             Ok(open) if open.is_empty() => return Self::swept(tracked),
             Ok(open) => {
                 if let Err(error) = cancel(open).await {
-                    eprintln!("{venue} recovery cancel failed: {error}");
+                    crate::events::connection_recovery_failed(venue, "cancel", &error);
                 }
             }
-            Err(error) => eprintln!("{venue} recovery listing failed: {error}"),
+            Err(error) => crate::events::connection_recovery_failed(venue, "open orders", &error),
         }
         Self::swept(true)
     }

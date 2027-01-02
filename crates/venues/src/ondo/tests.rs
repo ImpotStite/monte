@@ -214,6 +214,7 @@ fn session(scenario: Scenario) {
     assert_eq!(balances[0].kind, "deposited collateral");
     assert_eq!(balances[0].amount, "150");
     assert_eq!(balances.last().unwrap().kind, "position");
+    let recording = crate::events::recording::Recording::start();
     let (mut venue, def) = start(a, instrument.clone(), 1., url).unwrap();
     assert_eq!(def.instrument, "ONDO.BTCUSDP");
     for (id, price) in [("offgrid", 45000.5), ("cross", 45000.), ("rest", 45000.)] {
@@ -395,6 +396,14 @@ fn session(scenario: Scenario) {
         }
         Scenario::Disconnect => assert!(!result.unwrap_err().to_string().contains("unreconciled")),
         Scenario::Liquidation => unreachable!(),
+    }
+    // The account shows no open orders, so only the position is in doubt.
+    let logged = recording.take();
+    let logged: Vec<_> = logged.iter().map(|event| event["event"].as_str()).collect();
+    if scenario == Scenario::WrongPosition {
+        assert_eq!(logged, ["strategy.position.unconfirmed"]);
+    } else {
+        assert!(logged.is_empty(), "{logged:?}");
     }
     if scenario != Scenario::Disconnect {
         control.send(Value::Null).unwrap();

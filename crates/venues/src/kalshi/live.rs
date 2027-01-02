@@ -34,6 +34,7 @@ use super::signing::{
 };
 use super::units::{QTY_SCALE, signed_lots_to_contracts};
 use super::{KalshiCategory, KalshiEnvironment};
+use crate::events::Attempt;
 use crate::live_session::{
     RecoveryLimits, SessionEnd, Socket, drain_commands_after_fatal, drain_commands_during_recovery,
     retry_until_or_shutdown, send_text, spawn_session_with, wait_poll_commands,
@@ -387,11 +388,14 @@ async fn run_loop(
                 return;
             }
             SessionEnd::Disconnected(reason) => {
-                eprintln!("Kalshi User WS disconnected ({reason}); starting recovery");
+                crate::events::connection_dropped(VENUE_NAME, &reason);
                 let recovered =
                     recover_session(&mut state, socket, &mut commands, output, &limits).await;
                 match recovered {
-                    Ok(true) => continue,
+                    Ok(true) => {
+                        crate::events::connection_restored(VENUE_NAME);
+                        continue;
+                    }
                     Ok(false) => {
                         cancel_all_open_orders(&mut state, output).await;
                         untimed.drain(output);
@@ -831,7 +835,7 @@ async fn recover_session(
     let deadline = Instant::now() + limits.reconnect;
     let new_socket = retry_until_or_shutdown(
         deadline,
-        "Kalshi User WS reconnect",
+        Attempt::Reconnect("Kalshi"),
         commands,
         output,
         VENUE_NAME,
@@ -912,7 +916,7 @@ async fn reconcile_session(
             if attempt + 1 == RECONCILE_MAX_ATTEMPTS {
                 return Err(ExecutionError::new(error));
             }
-            eprintln!("{error}; retrying");
+            crate::events::connection_recovery_failed(VENUE_NAME, "reads", &error);
             Ok(())
         };
         let delay = if attempt == 0 {

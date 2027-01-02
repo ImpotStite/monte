@@ -791,10 +791,12 @@ impl BasedOrders {
             Some(other) => {
                 if !self.warned_foreign_fee_asset {
                     self.warned_foreign_fee_asset = true;
-                    eprintln!(
-                        "Based: fill commission in unexpected asset {other:?} (expected {} or {}); \
-                         reporting fee_quote=0",
-                        self.quote, self.base
+                    crate::events::fee_estimated(
+                        super::VENUE,
+                        format_args!(
+                            "commission in unexpected asset {other:?} (expected {} or {}); counting no fee",
+                            self.quote, self.base
+                        ),
                     );
                 }
                 0.0

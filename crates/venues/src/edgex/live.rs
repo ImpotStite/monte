@@ -454,6 +454,7 @@ impl Session {
             .verify_shutdown(self.unresolved.as_deref(), Duration::from_secs(10))
             .await
         {
+            crate::events::order_left_resting(super::VENUE, &e);
             out.cleanup_failed(ExecutionError::new(e))
         }
     }

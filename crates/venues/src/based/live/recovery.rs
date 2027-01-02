@@ -15,6 +15,7 @@ use crate::binance_compat::{
     RestOrderStatus,
     sweep::{self, SweepSession},
 };
+use crate::events::Attempt;
 use crate::live_session::{
     Interrupt, drain_commands_during_recovery, retry_until_or_shutdown, wait_poll_commands,
 };
@@ -26,7 +27,7 @@ use tokio::time::Instant;
 
 impl Session {
     pub(super) async fn recover(&mut self, reason: String) -> Result<(), Interrupt> {
-        eprintln!("Based: connection lost ({reason}); recovering");
+        crate::events::connection_dropped(Self::VENUE, &reason);
         self.inflight_rest.abort_all();
         while self.inflight_rest.join_next().await.is_some() {}
         self.untimed.drain(&self.output);
@@ -46,7 +47,7 @@ impl Session {
         let rest = &self.rest;
         let (user_stream, listen_key) = retry_until_or_shutdown(
             reconnect_deadline,
-            "Based reconnect",
+            Attempt::Reconnect("Based"),
             &mut self.commands,
             &self.output,
             "Based",
@@ -77,7 +78,7 @@ impl Session {
 
         sweep::settle(self, episode).await?;
         self.orders.clear_stream_gap();
-        eprintln!("Based: connection recovered");
+        crate::events::connection_restored(Self::VENUE);
         Ok(())
     }
 }
@@ -142,7 +143,7 @@ impl SweepSession for Session {
         let trades = match self.rest.user_trades(self.session_start_ms, from).await {
             Ok(trades) => trades,
             Err(error) => {
-                eprintln!("Based recovery trade history failed: {error}");
+                crate::events::connection_recovery_failed(Self::VENUE, "trade history", &error);
                 return Ok(false);
             }
         };

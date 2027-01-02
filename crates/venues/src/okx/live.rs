@@ -484,7 +484,7 @@ impl Session {
         if connected {
             for post in self.orders.cancel_all_posts() {
                 if let Err(error) = send_text(&mut self.socket, post).await {
-                    eprintln!("{VENUE} cancel_everything WS send failed: {error}");
+                    crate::events::order_cancel_failed(Some(VENUE), None, &error);
                 }
             }
         }
@@ -492,14 +492,14 @@ impl Session {
         match self.rest.pending_orders_for(&inst_id).await {
             Ok(pending) if !pending.is_empty() => {
                 if let Err(error) = self.rest.cancel_batch_by_ord_id(&inst_id, &pending).await {
-                    eprintln!("{VENUE} cancel_everything REST sweep failed: {error}");
+                    crate::events::order_left_resting(VENUE, &error);
                     return false;
                 }
                 true
             }
             Ok(_) => true,
             Err(error) => {
-                eprintln!("{VENUE} cancel_everything pending orders read failed: {error}");
+                crate::events::order_left_resting(VENUE, format_args!("open orders: {error}"));
                 false
             }
         }
@@ -518,7 +518,7 @@ impl Session {
     async fn disarm_dead_man_switch(&mut self) {
         self.drain_dead_man_refresh().await;
         if let Err(error) = self.rest.cancel_all_after(0).await {
-            eprintln!("{VENUE} could not disarm dead-man switch: {error}");
+            crate::events::dead_man_switch_left_armed(VENUE, &error);
         }
     }
 }

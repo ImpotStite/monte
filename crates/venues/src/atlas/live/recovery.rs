@@ -23,6 +23,7 @@
 
 use super::super::orders::{Reply, Unanswered, client_order_id_hex, outcome_unknown};
 use super::{Session, VENUE, open_account_stream, open_trading_socket};
+use crate::events::Attempt;
 use crate::live_session::{
     SessionEnd, drain_commands_during_recovery, fatal, reject_command_during_recovery,
     retry_until_or_shutdown,
@@ -52,7 +53,7 @@ fn nonce_refusal(code: i64) -> bool {
 
 impl Session {
     pub(super) async fn recover(&mut self, reason: String) -> Result<(), SessionEnd> {
-        eprintln!("ATLAS connection lost ({reason}); reconnecting");
+        crate::events::connection_dropped(VENUE, &reason);
         let started = Instant::now();
         if drain_commands_during_recovery(&mut self.commands, &self.output, VENUE) {
             return Err(SessionEnd::Shutdown);
@@ -66,7 +67,7 @@ impl Session {
         };
         self.account_socket = retry_until_or_shutdown(
             deadline,
-            "ATLAS account stream",
+            Attempt::Reconnect("ATLAS"),
             &mut self.commands,
             &self.output,
             VENUE,
@@ -77,7 +78,7 @@ impl Session {
         .map_err(reconnect_failed)?;
         self.trading_socket = retry_until_or_shutdown(
             deadline,
-            "ATLAS trading socket",
+            Attempt::Reconnect("ATLAS"),
             &mut self.commands,
             &self.output,
             VENUE,
@@ -105,10 +106,10 @@ impl Session {
         }
         recovery.drained().map_err(fatal)?;
         self.awaiting_fills_since = None;
-        eprintln!(
-            "ATLAS reconnected after {:.1}s; position {}",
-            started.elapsed().as_secs_f64(),
-            self.orders.position_text(self.orders.position())
+        crate::events::connection_restored_at(
+            VENUE,
+            started.elapsed(),
+            &self.orders.position_text(self.orders.position()),
         );
         Ok(())
     }
@@ -169,9 +170,7 @@ impl Session {
                     let reply = match self.rest.send_tx(&envelope).await {
                         Ok(reply) => reply,
                         Err(error) => {
-                            eprintln!(
-                                "ATLAS resend of {internal_order_id}'s cancel failed: {error}"
-                            );
+                            crate::events::connection_recovery_failed(VENUE, "cancel", &error);
                             Reply::Error {
                                 code: -10011,
                                 message: error,

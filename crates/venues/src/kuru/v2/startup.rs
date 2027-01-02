@@ -8,7 +8,7 @@ use crate::evm::multicall::{
 };
 use crate::evm::signer::EvmLocalSigner;
 use crate::kuru2::views::{self, MarketParams};
-use crate::resting_at_startup::{RestingAtStartup, RestingOrders, cancel_resting};
+use crate::resting_at_startup::{RestingAtStartup, RestingOrders, STARTUP, cancel_resting};
 use num_bigint::BigUint;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -253,7 +253,7 @@ fn cancel_kuru2_resting_at_startup_at(
     // startup began so a lagging or load-balanced node cannot return stale
     // empty slots and let an unmanaged order survive a restart.
     let (anchor, _) = finalized_block_past_ts(&client.rpc, started_at, catch_up, "startup time")?;
-    cancel_kuru2_resting_slots(client, context, "startup", Some(anchor))?;
+    cancel_kuru2_resting_slots(client, context, STARTUP, Some(anchor))?;
     Ok(())
 }
 

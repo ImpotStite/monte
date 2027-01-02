@@ -645,15 +645,18 @@ impl QfexSession {
                     return;
                 }
                 SessionEnd::Disconnected(reason) => {
-                    eprintln!("QFEX order-entry disconnected: {reason}; attempting recovery");
+                    crate::events::connection_dropped(VENUE_NAME, &reason);
+                    let started = Instant::now();
                     self.socket = None;
                     match self.recover().await {
                         Ok(()) => {
-                            eprintln!(
-                                "QFEX order-entry recovered at position {}",
-                                self.tracker
+                            crate::events::connection_restored_at(
+                                VENUE_NAME,
+                                started.elapsed(),
+                                &self
+                                    .tracker
                                     .rules()
-                                    .format_signed_lots(self.tracker.position_lots())
+                                    .format_signed_lots(self.tracker.position_lots()),
                             );
                         }
                         Err(Interrupt::Shutdown) => {
@@ -894,6 +897,7 @@ impl QfexSession {
         }
         let open = self.tracker.open_orders();
         let Some(socket) = self.socket.as_mut() else {
+            crate::events::order_left_resting(VENUE_NAME, "not connected");
             return;
         };
         for (_, venue_id, cloid) in open {
@@ -903,7 +907,7 @@ impl QfexSession {
             };
             let wire = self.tracker.build_cancel_wire(&id, id_type);
             if let Err(err) = send_text(socket, wire.to_string()).await {
-                eprintln!("QFEX shutdown cancel failed for {id}: {err}");
+                crate::events::order_left_resting(VENUE_NAME, format_args!("{id}: {err}"));
                 break;
             }
         }

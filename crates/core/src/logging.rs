@@ -9,6 +9,7 @@
 //! - **As JSON**, with `MONTE_LOG_FORMAT=json`: one object per line, holding
 //!   the message, its fields, `timestamp`, `level`, and `target`, the module
 //!   that logged it. Those names are taken: a field that uses one is replaced.
+//!   A process can add fields of its own to every line: [`set_process_field`].
 //!
 //! A program that embeds Monte can call [`init`] too, or install a subscriber
 //! of its own.
@@ -19,9 +20,10 @@ pub use background::FlushOnDrop;
 
 use background::Queue;
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::io::Write as _;
-use std::sync::{Once, OnceLock};
+use std::sync::{Once, OnceLock, PoisonError, RwLock};
 use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
 use tracing::subscriber::NoSubscriber;
@@ -51,6 +53,19 @@ const DEPENDENCIES: [(&str, LevelFilter); 7] = [
 
 /// The background writer's queue, if this process's lines go through one.
 static BACKGROUND: OnceLock<Queue> = OnceLock::new();
+
+/// What [`set_process_field`] has set.
+static PROCESS_FIELDS: RwLock<BTreeMap<&'static str, String>> = RwLock::new(BTreeMap::new());
+
+/// Put `name` on every JSON line this process logs from now on, such as the
+/// strategy it runs, unless the line has a field of that name. Setting it again
+/// replaces the value. Text lines leave it out.
+pub fn set_process_field(name: &'static str, value: &str) {
+    PROCESS_FIELDS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(name, value.to_owned());
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Format {
@@ -210,6 +225,12 @@ impl<W> Lines<W> {
                 .entry("venue")
                 .or_insert_with(|| venue.as_str().into());
         }
+        let process_fields = PROCESS_FIELDS
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (name, value) in process_fields.iter() {
+            fields.entry(*name).or_insert_with(|| value.as_str().into());
+        }
         Value::Object(fields).to_string()
     }
 }
@@ -297,6 +318,8 @@ mod tests {
         let mut value: Value = serde_json::from_str(&line).unwrap();
         let timestamp = value.as_object_mut().unwrap().remove("timestamp").unwrap();
         assert!(timestamp.as_str().unwrap().ends_with('Z'), "{timestamp}");
+        // Set for the whole process by another test.
+        value.as_object_mut().unwrap().remove("test_process_field");
         value
     }
 
@@ -358,6 +381,26 @@ mod tests {
         assert_eq!(line["venue"], "okx");
         let line = json_line(Some("okx"), || tracing::info!(venue = "bybit", "connected"));
         assert_eq!(line["venue"], "bybit");
+    }
+
+    #[test]
+    fn json_has_the_process_fields_the_line_does_not() {
+        set_process_field("test_process_field", "old");
+        set_process_field("test_process_field", "new");
+        let log = || {
+            tracing::info!(target: "process_field", "without");
+            tracing::info!(target: "process_field", test_process_field = "own", "with");
+        };
+        let lines = written(Format::Json, None, log);
+        let values: Vec<Value> = lines
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["test_process_field"].take())
+            .collect();
+        assert_eq!(values, ["new", "own"]);
+        assert_eq!(
+            written(Format::Text, None, log).lines().next(),
+            Some("without")
+        );
     }
 
     #[test]

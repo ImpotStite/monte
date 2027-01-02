@@ -380,9 +380,12 @@ impl Session {
             || self.orders.unexpected_oids().next().is_some()
             || self.orders.has_unresolved_transmission();
         if unresolved && self.orders.has_open_orders() {
-            eprintln!(
-                "Hyperliquid stopping with unresolved orders: {}",
-                self.orders.unsettled_orders()
+            crate::events::order_state_unknown(
+                VENUE,
+                format_args!(
+                    "stopping with unresolved orders: {}",
+                    self.orders.unsettled_orders()
+                ),
             );
         }
         // No `open` update comes after this, so the accepts waiting for one
@@ -682,9 +685,9 @@ impl Session {
             Ok(()) => true,
             Err(error) => {
                 let socket = on_socket.err().unwrap_or_else(|| "cancelled".to_owned());
-                eprintln!(
-                    "Hyperliquid could not sweep resting orders ({error}; over the socket: \
-                     {socket}); check the account by hand"
+                crate::events::order_left_resting(
+                    VENUE,
+                    format_args!("{error}; over the socket: {socket}"),
                 );
                 false
             }
@@ -728,7 +731,7 @@ impl Session {
             return;
         }
         if let Err(error) = self.rest.schedule_cancel(&mut self.orders, None).await {
-            eprintln!("Hyperliquid could not disarm dead-man switch: {error}");
+            crate::events::dead_man_switch_left_armed(VENUE, &error);
         }
     }
 
@@ -953,9 +956,12 @@ impl Rest {
             .await?;
         if policy == DmsRefusalPolicy::Warn && is_dms_refusal(&reply) {
             DMS_REFUSALS.lock().unwrap().insert(key);
-            eprintln!(
-                "WARNING: Hyperliquid dead-man switch disabled for account {} after scheduleCancel refusal: {}",
-                self.account, reply["response"]
+            crate::events::dead_man_switch_off(
+                VENUE,
+                format_args!(
+                    "account {}: refused scheduleCancel: {}",
+                    self.account, reply["response"]
+                ),
             );
             return Ok(false);
         }

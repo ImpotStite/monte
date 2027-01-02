@@ -355,8 +355,11 @@ impl KrakenOrders {
                         let estimate = crate::fees::default_fee_bps(self.instrument.as_str())
                             .expect("Kraken Futures fee schedule")
                             .fee_quote(liquidity, price * qty);
-                        eprintln!(
-                            "Kraken Futures execution {exec} omitted fees, estimated {estimate} USD from the default tier"
+                        crate::events::fee_estimated(
+                            "kraken_futures",
+                            format_args!(
+                                "execution {exec} omitted fees; used {estimate} USD from the default tier"
+                            ),
                         );
                         estimate
                     }

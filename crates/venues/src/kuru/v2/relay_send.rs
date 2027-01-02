@@ -431,10 +431,14 @@ fn run_verifier(
                     "KURU2 superseded intent nonce {nonce} ran in {tx_hash}"
                 )));
             }
-            (Err(error), UnverifiedKind::FailedReceipt { named }) => eprintln!(
-                "WARNING: KURU2 intent nonce {nonce} was answered as failed from {named}, and \
-                 the chain cannot tell whether it ran ({error}); trading on"
-            ),
+            (Err(error), UnverifiedKind::FailedReceipt { named }) => {
+                crate::events::order_state_unknown(
+                    "kuru2",
+                    format_args!(
+                        "intent nonce {nonce} was answered as failed from {named}, and the chain cannot tell whether it ran ({error}); trading on"
+                    ),
+                )
+            }
             (Err(error), UnverifiedKind::Superseded) => {
                 let _ = fatal_tx.send(KuruClientError::new(format!(
                     "KURU2 superseded intent nonce {nonce} could not be checked on chain: {error}"

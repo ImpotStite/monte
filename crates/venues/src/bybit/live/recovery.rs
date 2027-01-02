@@ -13,6 +13,7 @@
 use super::{Session, open_private_ws, open_trade_ws};
 use crate::bybit::Category;
 use crate::bybit::signing::now_unix_ms;
+use crate::events::Attempt;
 use crate::live_session::{
     SessionEnd, disconnected, drain_commands_during_recovery, fatal, read_frame,
     reject_command_during_recovery, retry_until_or_shutdown,
@@ -33,7 +34,7 @@ const SPOT_BALANCE_TOLERANCE: f64 = 1e-8;
 
 impl Session {
     pub(super) async fn recover(&mut self, reason: String) -> Result<(), SessionEnd> {
-        eprintln!("Bybit connection lost ({reason}); recovering");
+        crate::events::connection_dropped(super::VENUE, &reason);
         let quiet_ms = self.last_private_frame.elapsed().as_millis() as u64;
         self.stream_lost_ms
             .get_or_insert_with(|| now_unix_ms().saturating_sub(quiet_ms));
@@ -53,7 +54,7 @@ impl Session {
 
         let (private_ws, trade_ws) = retry_until_or_shutdown(
             reconnect_deadline,
-            "Bybit reconnect",
+            Attempt::Reconnect("Bybit"),
             &mut self.commands,
             &self.output,
             "Bybit",
@@ -85,7 +86,7 @@ impl Session {
         let rest = &self.rest;
         retry_until_or_shutdown(
             cancel_deadline,
-            "Bybit recovery cancel-all",
+            Attempt::Recover("Bybit", "cancel"),
             &mut self.commands,
             &self.output,
             "Bybit",
@@ -109,7 +110,7 @@ impl Session {
         // an immediate silence disconnect on the first heartbeat back in trade().
         self.last_private_frame = Instant::now();
         self.last_trade_frame = Instant::now();
-        eprintln!("Bybit recovery complete");
+        crate::events::connection_restored(super::VENUE);
         Ok(())
     }
 
@@ -165,7 +166,7 @@ impl Session {
                 self.emit(events);
             }
             Err(error) => {
-                eprintln!("Bybit recovery execution history: {error}");
+                crate::events::connection_recovery_failed(super::VENUE, "trade history", &error);
                 return Ok(());
             }
         }
@@ -186,7 +187,11 @@ impl Session {
                 }
                 Ok(None) => continue,
                 Err(error) => {
-                    eprintln!("Bybit recovery order query failed for {internal_id}: {error}");
+                    crate::events::connection_recovery_failed(
+                        super::VENUE,
+                        "order query",
+                        format_args!("{internal_id}: {error}"),
+                    );
                 }
             }
         }
@@ -224,7 +229,11 @@ impl Session {
                     self.stream_lost_ms = None;
                     return Ok(());
                 }
-                Err(error) => eprintln!("Bybit recovery funding history: {error}"),
+                Err(error) => crate::events::connection_recovery_failed(
+                    super::VENUE,
+                    "funding history",
+                    &error,
+                ),
             }
             if Instant::now() + self.limits.poll >= deadline {
                 return Ok(());

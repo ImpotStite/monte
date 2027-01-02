@@ -8,6 +8,7 @@ use monte_config::ValidationRegistry;
 use monte_config::{RuntimeConfig, VenueConfig};
 use monte_core::build_info::{ExtensionBuildInfo, startup_line_with_extension};
 use monte_core::clock::instant_now;
+use monte_core::logging::set_process_field;
 use monte_core::{ActionLifecycleTimestamps, InstrumentId, InternalOrderId, VenueOrderId};
 #[cfg(test)]
 use monte_engine::SourceExchange;
@@ -36,6 +37,7 @@ use monte_strategy::{
     StrategyEngine, StrategyEngineCycle, StrategyEngineOrderEventCycle, StrategyMetrics,
     StrategyMode, StrategyRunner, StrategyRunnerError,
 };
+use monte_venues::events::{DataLostReason, fill_reversed, market_data_lost};
 use monte_venues::kuru::v2::{
     Kuru2Gas, Kuru2OrderEntry, cancel_kuru2_resting_at_startup, connect_kuru2_order_entry,
     fetch_kuru2_params,
@@ -122,8 +124,7 @@ fn shutdown_requested() -> bool {
 /// `registry.validation_registry()`, so any custom signal types registered on
 /// `registry` are accepted alongside the built-in signals.
 pub fn run_cli(args: impl IntoIterator<Item = String>, registry: &SignalRegistry) -> ExitCode {
-    monte_core::logging::init();
-    print_cli_result(run_with_registry(args, registry, None))
+    run_and_report(args, registry, None)
 }
 
 /// Run the `monte_bot` CLI with downstream extension build metadata, included
@@ -133,18 +134,34 @@ pub fn run_cli_with_extension(
     registry: &SignalRegistry,
     extension: ExtensionBuildInfo<'_>,
 ) -> ExitCode {
-    monte_core::logging::init();
-    print_cli_result(run_with_registry(args, registry, Some(extension)))
+    run_and_report(args, registry, Some(extension))
 }
 
-fn print_cli_result(result: Result<String, CliError>) -> ExitCode {
+fn run_and_report(
+    args: impl IntoIterator<Item = String>,
+    registry: &SignalRegistry,
+    extension: Option<ExtensionBuildInfo<'_>>,
+) -> ExitCode {
+    monte_core::logging::init();
+    let mut runs_strategy = false;
+    let result = CliArgs::parse(args).and_then(|args| {
+        if let Some(mode) = args.mode.runs_strategy_as() {
+            runs_strategy = true;
+            set_process_field("execution_mode", mode);
+        }
+        run_parsed(args, registry, extension)
+    });
     match result {
         Ok(message) => {
             println!("{message}");
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("{error}");
+            if runs_strategy {
+                monte_venues::events::process_failed(&error);
+            } else {
+                eprintln!("{error}");
+            }
             ExitCode::FAILURE
         }
     }
@@ -155,17 +172,28 @@ fn run(args: impl IntoIterator<Item = String>) -> Result<String, CliError> {
     run_with_registry(args, &SignalRegistry::with_builtins(), None)
 }
 
+#[cfg(test)]
 fn run_with_registry(
     args: impl IntoIterator<Item = String>,
     registry: &SignalRegistry,
     extension: Option<ExtensionBuildInfo<'_>>,
 ) -> Result<String, CliError> {
-    let args = CliArgs::parse(args)?;
+    run_parsed(CliArgs::parse(args)?, registry, extension)
+}
+
+fn run_parsed(
+    args: CliArgs,
+    registry: &SignalRegistry,
+    extension: Option<ExtensionBuildInfo<'_>>,
+) -> Result<String, CliError> {
     if let Some(path) = &args.secrets_env_path {
         load_secrets_env(path)?;
     }
     let validation = registry.validation_registry();
     let config = read_config(&args.config_path, &args.strategy_path, &validation)?;
+    if let Some(strategy_id) = &config.strategy_id {
+        set_process_field("strategy_id", strategy_id.as_str());
+    }
     if config.strategy.names_removed_starting_position() {
         eprintln!(
             "warning: the strategy config still names starting_position or starting_positions; \
@@ -217,6 +245,9 @@ fn run_with_registry(
             sim_config,
         } => {
             let sim_runtime_config = live_sim::isolate_live_sim_config(&config)?;
+            if let Some(strategy_id) = &sim_runtime_config.strategy_id {
+                set_process_field("strategy_id", strategy_id.as_str());
+            }
             run_live(
                 &sim_runtime_config,
                 &args.config_path,
@@ -480,9 +511,9 @@ fn run_shadow_live_loop(
             }
             Err(error) => {
                 stats.bad_envelopes += 1;
-                eprintln!(
-                    "failed to parse market data envelope on {}: {error:#}",
-                    message.subject
+                monte_venues::events::market_data_parse_failed(
+                    &message.subject,
+                    format_args!("{error:#}"),
                 );
             }
         }
@@ -1437,9 +1468,9 @@ fn runner_error<E: fmt::Debug>(error: StrategyRunnerError<E>) -> CliError {
     CliError::Shadow(format!("{error:?}"))
 }
 
-/// Print and log `hold`, and say what the cancels it forces are recorded
-/// against. The live and shadow-live loops both report every feed hold here,
-/// so staleness and lost messages read and record the same way.
+/// Log `hold`, and say what the cancels it forces are recorded against. The
+/// live and shadow-live loops both report every feed hold here, so staleness
+/// and lost messages read and record the same way.
 fn report_feed_hold(
     hold: &FeedHold,
     label: &str,
@@ -1447,12 +1478,13 @@ fn report_feed_hold(
     status_dirty: &mut bool,
     now_ns: u64,
 ) -> Option<ActionTriggerType> {
-    println!("{label} {}", hold.message);
     *status_dirty = true;
     if !hold.holds {
+        println!("{label} {}", hold.message);
         strategy_log.info(now_ns, hold.message.clone());
         return None;
     }
+    market_data_lost(Some(hold.instrument.as_str()), hold.reason, &hold.message);
     strategy_log.error(now_ns, hold.message.clone());
     Some(hold.trigger)
 }
@@ -1463,6 +1495,9 @@ fn report_feed_hold(
 /// are logged, recorded, and recovered from the same way.
 #[derive(Debug, PartialEq)]
 struct FeedHold {
+    instrument: InstrumentId,
+    /// Why it is held, or was.
+    reason: DataLostReason,
     message: String,
     /// Whether the feed is now held invalid, so open orders have to go.
     holds: bool,

@@ -128,7 +128,7 @@ impl<V: LiveVenue> LiveRuntime<V> {
                     self.backlog_recovery.gapped.len(),
                     self.backlog_recovery.waiting.len(),
                 );
-                eprintln!("{message}");
+                market_data_lost(None, DataLostReason::Backlog, &message);
                 self.strategy_log.warn(now, message);
                 cycles.push(
                     self.runner

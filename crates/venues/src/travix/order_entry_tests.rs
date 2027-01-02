@@ -67,6 +67,9 @@ struct FakeState {
     held_cancels: usize,
     /// Trade reads to answer without the newest trade.
     lagging_reads: usize,
+    /// Refuse cancels of these orders, with this code and message.
+    refuse_cancels: HashMap<String, (i64, &'static str)>,
+    fail_open_orders: bool,
     trade_reads: usize,
     hang_trade_reads: bool,
 }
@@ -233,6 +236,9 @@ async fn handle_http(mut stream: TcpStream, state: Arc<Mutex<FakeState>>) {
     let body_str = req_str.split("\r\n\r\n").nth(1).unwrap_or("");
 
     if method == "GET" && path == "/api/v1/order" {
+        if state.lock().unwrap().fail_open_orders {
+            return; // Drop the HTTP reply.
+        }
         let delay = {
             let mut st = state.lock().unwrap();
             if st.open_orders.is_empty() {
@@ -416,13 +422,15 @@ async fn handle_http(mut stream: TcpStream, state: Arc<Mutex<FakeState>>) {
                 return; // Drop the HTTP reply.
             }
             st.canceled_ids.push(oid.clone());
-            if !st.cancel_during_recovery {
+            let refusal = st.refuse_cancels.get(&oid).copied();
+            if refusal.is_none() && !st.cancel_during_recovery {
                 st.open_orders.remove(&oid);
             }
             (
                 "200 OK",
                 json!({
-                    "error": {"code": 1, "message": ""},
+                    "error": {"code": refusal.map_or(1, |r| r.0),
+                        "message": refusal.map_or("", |r| r.1)},
                     "order_id": oid,
                     "status": "CANCELED"
                 }),
@@ -3166,6 +3174,82 @@ fn shutdown_cancels_an_order_whose_submit_was_in_flight() {
     wait_until(&server, "the last sweep", |st| {
         st.canceled_ids.contains(&late)
     });
+}
+
+/// An order the last sweep could not cancel is left resting. One the venue
+/// says has already ended is not.
+#[test]
+fn a_refused_final_cancel_is_logged_as_left_resting() {
+    let recording = crate::events::recording::Recording::start();
+    let (server, mut venue) = connect_with_old_trade();
+    let refused = accept_order(&mut venue, "refused", 0.002);
+    let filled = accept_order(&mut venue, "filled", 0.002);
+    accept_order(&mut venue, "canceled", 0.002);
+    {
+        let mut st = server.state.lock().unwrap();
+        // One the strategy never heard of, which only the listing finds.
+        let unknown = st.open_orders[&refused].clone();
+        st.open_orders.insert("777".into(), unknown);
+        st.open_orders.get_mut("777").unwrap()["orderId"] = json!("777");
+        st.refuse_cancels = [
+            (refused.clone(), (100, "try later")),
+            (filled, (100, "order already filled")),
+            ("777".into(), (100, "try later")),
+        ]
+        .into();
+    }
+    drop(venue);
+    let events = recording.take();
+    assert_eq!(events.len(), 2, "{events:?}");
+    for (event, id) in events.iter().zip([refused.as_str(), "777"]) {
+        assert_eq!(event["event"], "strategy.order.left_resting");
+        assert!(event["error"].starts_with(&format!("{id}: ")), "{event:?}");
+    }
+}
+
+/// While a submit is unanswered, a second sweep follows the first, so only
+/// what the second cannot cancel is left resting.
+#[test]
+fn only_the_last_sweep_logs_orders_left_resting() {
+    for recovers in [true, false] {
+        let recording = crate::events::recording::Recording::start();
+        let (server, mut venue) = connect_with_old_trade();
+        let resting = accept_order(&mut venue, "resting", 0.002);
+        {
+            let mut st = server.state.lock().unwrap();
+            st.hold_submits = true;
+            st.fail_open_orders = true;
+            st.refuse_cancels = [(resting.clone(), (100, "try later"))].into();
+        }
+        venue
+            .submit(submit_req("late", Side::Buy, 49000.0, 0.002, true))
+            .unwrap();
+        wait_until(&server, "the submit", |st| st.held_submits == 1);
+        let first_sweep_done = || {
+            let logged = recording.peek();
+            logged.iter().any(|event| event.contains_key("order_id"))
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| drop(venue));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !first_sweep_done() {
+                assert!(Instant::now() < deadline, "the first sweep");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut st = server.state.lock().unwrap();
+            if recovers {
+                st.refuse_cancels.clear();
+                st.fail_open_orders = false;
+            }
+            st.hold_submits = false;
+        });
+        let events = recording.take();
+        let names: Vec<_> = events.iter().map(|event| event["event"].as_str()).collect();
+        let (first, last) = names.split_at(2);
+        assert_eq!(first, ["strategy.order.cancel_failed"; 2]);
+        let left = if recovers { 0 } else { 2 };
+        assert_eq!(last, vec!["strategy.order.left_resting"; left]);
+    }
 }
 
 #[test]

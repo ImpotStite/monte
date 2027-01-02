@@ -632,7 +632,7 @@ impl Session {
     /// `cancel_everything`'s nonce and queued shutdown cancels are not dropped.
     async fn drain_on_shutdown(&mut self, transport: &mut Transport) {
         if let Err(error) = self.flush(transport).await {
-            eprintln!("Lighter shutdown flush failed: {error:?}");
+            crate::events::order_cancel_failed(Some(VENUE), None, format_args!("{error:?}"));
         }
         let deadline = Instant::now() + SHUTDOWN_SEND_GRACE;
         while self.orders.has_in_flight() || transport.writes.iter().any(Option::is_some) {
@@ -647,7 +647,11 @@ impl Session {
                         break;
                     }
                     if let Err(error) = self.flush(transport).await {
-                        eprintln!("Lighter shutdown flush failed: {error:?}");
+                        crate::events::order_cancel_failed(
+                            Some(VENUE),
+                            None,
+                            format_args!("{error:?}"),
+                        );
                     }
                 }
                 Err(_) => break,
@@ -944,9 +948,7 @@ impl Session {
                     sweep.await
                 };
                 if let Err(error) = result {
-                    eprintln!(
-                        "Lighter could not cancel resting orders on key {key} ({error}); check the account by hand"
-                    );
+                    crate::events::order_left_resting(VENUE, format_args!("key {key}: {error}"));
                 }
             }
         });

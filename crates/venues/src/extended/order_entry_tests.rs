@@ -651,6 +651,7 @@ fn empty_429_backs_off_without_recovery() {
 
 #[test]
 fn unresolved_submit_replays_other_fills_once_and_refreshes_switch() {
+    let recording = crate::events::recording::Recording::start();
     let server = FakeServer::start(Default::default());
     let (mut venue, _) = connect_extended_live_venue(server.config()).unwrap();
     venue
@@ -696,7 +697,13 @@ fn unresolved_submit_replays_other_fills_once_and_refreshes_switch() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(venue.poll().is_empty());
+    recording.take();
     drop(venue);
+    let events = recording.take();
+    let armed = |event: &&crate::events::recording::Fields| {
+        event["event"] == "strategy.dead_man_switch.left_armed"
+    };
+    assert_eq!(events.iter().filter(armed).count(), 1, "{events:?}");
     let st = server.state.lock().unwrap();
     assert!(st.dms_countdowns.iter().all(|&secs| secs == 30));
 }

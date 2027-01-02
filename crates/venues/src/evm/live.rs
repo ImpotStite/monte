@@ -136,9 +136,7 @@ where
         if let Ok(reply) = requests.try_recv() {
             // A fatal during the last poll may already have consumed the
             // venue's one-shot sweep. Return its outcome, including errors.
-            let result = worker
-                .fatal_sweep
-                .unwrap_or_else(|| worker.venue.sweep_after_fatal());
+            let result = worker.fatal_sweep.take().unwrap_or_else(|| worker.sweep());
             let _ = reply.send(result);
         }
     })
@@ -203,20 +201,23 @@ impl<V: PolledVenue> Worker<V> {
     /// would cancel them.
     fn stop(&mut self, fatal: ExecutionError) {
         self.output.stop(fatal);
-        let result = self.venue.sweep_after_fatal();
-        match &result {
-            Ok(None) => {}
-            Ok(Some(cancels)) => eprintln!(
+        let result = self.sweep();
+        if let Ok(Some(cancels)) = &result {
+            eprintln!(
                 "{} swept its resting orders after its fatal error ({cancels} cancels)",
                 self.name
-            ),
-            Err(error) => eprintln!(
-                "{} could not sweep its resting orders after its fatal error ({error}); \
-                 check the account by hand",
-                self.name
-            ),
+            );
         }
         self.fatal_sweep = Some(result);
+    }
+
+    /// The venue's last sweep of its resting orders. Nothing tries again.
+    fn sweep(&mut self) -> SweepResult {
+        let result = self.venue.sweep_after_fatal();
+        if let Err(error) = &result {
+            crate::events::order_left_resting(self.name, error);
+        }
+        result
     }
 
     fn report_timings(&mut self) {
@@ -341,10 +342,9 @@ impl<V: PolledVenue> Worker<V> {
             }
             Err(failure) => {
                 self.poll_failures += 1;
-                eprintln!(
-                    "{} poll failed ({} in a row): {failure}",
-                    self.name.to_ascii_lowercase(),
-                    self.poll_failures
+                crate::events::order_state_unknown(
+                    self.name,
+                    format_args!("poll failed ({} in a row): {failure}", self.poll_failures),
                 );
                 if self.poll_failures >= self.settings.max_consecutive_poll_failures {
                     self.stop(ExecutionError::new(format!(
@@ -501,6 +501,7 @@ mod tests {
             |_| Ok(LogTopics(Vec::new())),
         )
         .unwrap();
+        let recording = crate::events::recording::Recording::start();
         let sweeps = Arc::new(AtomicUsize::new(0));
         let venue = TransportVenue {
             transport,
@@ -539,8 +540,33 @@ mod tests {
         let error = worker.sweep_after_shutdown().unwrap_err();
         assert_eq!(error.message(), "resting-order sweep failed");
         assert_eq!(sweeps.load(Ordering::SeqCst), 1);
+        assert_eq!(left_resting(&recording), 1, "logged once, not per request");
         drop(worker);
         server.join().unwrap();
+    }
+
+    fn left_resting(recording: &crate::events::recording::Recording) -> usize {
+        let mut events = recording.take();
+        events.retain(|event| event["event"] == "strategy.order.left_resting");
+        events.len()
+    }
+
+    /// A healthy venue sweeps too, if orders are open when the grace ends.
+    #[test]
+    fn a_failed_sweep_without_a_fatal_error_is_logged() {
+        let recording = crate::events::recording::Recording::start();
+        let venue = ScriptedVenue {
+            sweep_error: Some("rpc down"),
+            ..Default::default()
+        };
+        let settings = LiveSettings {
+            poll_interval: Duration::from_millis(5),
+            max_consecutive_poll_failures: 2,
+        };
+        let mut worker = spawn_live_venue("Test", "test-sweep", venue, settings).unwrap();
+        worker.sweep_after_shutdown().unwrap_err();
+        drop(worker);
+        assert_eq!(left_resting(&recording), 1);
     }
 
     struct ScriptedPoll {
@@ -556,6 +582,7 @@ mod tests {
         behind: bool,
         waiting: bool,
         timings: Vec<TimedActionLifecycle>,
+        sweep_error: Option<&'static str>,
     }
 
     impl ExecutionVenue for ScriptedVenue {
@@ -619,6 +646,10 @@ mod tests {
         fn gas_spent(&self) -> GasSpent {
             GasSpent::default()
         }
+        fn sweep_after_fatal(&mut self) -> Result<Option<usize>, ExecutionError> {
+            self.sweep_error
+                .map_or(Ok(None), |error| Err(ExecutionError::new(error)))
+        }
     }
 
     fn local_reject(id: &str) -> VenueEvent {
@@ -657,6 +688,7 @@ mod tests {
             behind: false,
             waiting: false,
             timings: Vec::new(),
+            sweep_error: None,
         };
         let mut worker = spawn_live_venue(
             "Test",
@@ -717,6 +749,7 @@ mod tests {
             behind: false,
             waiting: false,
             timings: Vec::new(),
+            sweep_error: None,
         };
         let mut worker = spawn_live_venue(
             "Test",

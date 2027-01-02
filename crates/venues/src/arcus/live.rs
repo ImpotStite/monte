@@ -16,6 +16,7 @@ use super::wire::{
     place_request,
 };
 use super::{REST, VENUE, WS};
+use crate::events::{Attempt, UncleanShutdown};
 use crate::live_session::{
     Interrupt, SessionEnd, Socket, connect, disconnected, drain_commands_after_fatal,
     drain_commands_during_recovery, fatal, read_frame, retry_until_or_shutdown, send_text,
@@ -378,7 +379,7 @@ impl Session {
                 }
                 SessionEnd::Fatal { error, .. } => break Some(error),
             };
-            eprintln!("Arcus is reconnecting: {reason}");
+            crate::events::connection_dropped(VENUE, &reason);
             if let Err(error) = self.finish_connection().await {
                 break Some(error);
             }
@@ -395,7 +396,7 @@ impl Session {
             };
             let funding = self.funding(streamed.funding).map_err(Interrupt::Failed);
             match result.and(funding) {
-                Ok(()) => {}
+                Ok(()) => crate::events::connection_restored(VENUE),
                 Err(Interrupt::Shutdown) => break None,
                 Err(Interrupt::Failed(error)) => break Some(error),
                 Err(Interrupt::Lost(error)) => {
@@ -754,7 +755,7 @@ impl Session {
             if step == Step::Connect {
                 let mut connection = retry_until_or_shutdown(
                     deadline,
-                    "Arcus reconnect",
+                    Attempt::Reconnect("Arcus"),
                     commands,
                     output,
                     VENUE,
@@ -781,7 +782,7 @@ impl Session {
                 Step::Read => {
                     let read = retry_until_or_shutdown(
                         deadline,
-                        "Arcus order and fill reads",
+                        Attempt::Recover("Arcus", "reads"),
                         commands,
                         output,
                         VENUE,
@@ -801,7 +802,7 @@ impl Session {
                 Step::Position => {
                     let read = retry_until_or_shutdown(
                         deadline,
-                        "Arcus position read",
+                        Attempt::Recover("Arcus", "position"),
                         commands,
                         output,
                         VENUE,
@@ -824,7 +825,7 @@ impl Session {
                 Step::Arm => {
                     let arm = retry_until_or_shutdown(
                         deadline,
-                        "Arcus dead-man switch",
+                        Attempt::Recover("Arcus", "dead-man switch"),
                         commands,
                         output,
                         VENUE,
@@ -902,6 +903,7 @@ impl Session {
         )
         .await;
         if swept.is_err() {
+            crate::events::order_left_resting(VENUE, &problem);
             self.output.cleanup_failed(ExecutionError::new(format!(
                 "Arcus orders may still be open until the dead-man switch cancels them, \
                  and their last fills are unreported: {problem}"
@@ -909,6 +911,7 @@ impl Session {
             return;
         }
         if let Err(error) = self.settle_last().await {
+            error.log(VENUE);
             self.output.cleanup_failed(ExecutionError::new(format!(
                 "Arcus did not confirm how the last orders ended, so fills may be unreported: {error}"
             )));
@@ -916,16 +919,14 @@ impl Session {
         }
         switch.stop().await;
         if let Err(error) = self.rest.set_switch(self.market_id, None).await {
-            eprintln!(
-                "Arcus dead-man switch was not disarmed, and will fire on no orders: {error}"
-            );
+            crate::events::dead_man_switch_left_armed(VENUE, &error);
         }
     }
 
     /// Report how the orders just canceled ended. An order can fill before its
     /// cancel arrives, and nobody reads the connection's reports any more, so
     /// this settles them from the account's records as [`Self::recover`] does.
-    async fn settle_last(&mut self) -> Result<(), String> {
+    async fn settle_last(&mut self) -> Result<(), UncleanShutdown> {
         if self
             .orders
             .orders
@@ -937,6 +938,7 @@ impl Session {
         let since = self.history_start();
         let deadline = Instant::now() + SETTLE_LIMIT;
         let mut problem = String::from("no answer");
+        let mut late_open = false;
         let settling = settle_canceled(
             &self.rest,
             &mut self.orders,
@@ -944,11 +946,19 @@ impl Session {
             since,
             deadline,
             &mut problem,
+            &mut late_open,
         );
-        match timeout_at(deadline, Box::pin(settling)).await {
-            Ok(result) => result.map_err(|error| error.to_string()),
-            Err(_) => Err(problem),
-        }
+        let error = match timeout_at(deadline, Box::pin(settling)).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => problem,
+        };
+        // A placement with no outcome can still arrive and rest.
+        Err(if late_open || self.orders.uncertain() {
+            UncleanShutdown::OrdersResting(error)
+        } else {
+            UncleanShutdown::FillsUnconfirmed(error)
+        })
     }
 }
 
@@ -974,7 +984,8 @@ async fn read_account(
 }
 
 /// Read the account until every order has ended, its fills are all reported
-/// and the position agrees with them. `problem` says what is still missing.
+/// and the position agrees with them. `problem` says what is still missing, and
+/// `late_open` whether the last listing it read had open orders.
 async fn settle_canceled(
     rest: &Rest,
     orders: &mut Orders,
@@ -982,6 +993,7 @@ async fn settle_canceled(
     since: u64,
     deadline: Instant,
     problem: &mut String,
+    late_open: &mut bool,
 ) -> Result<(), ExecutionError> {
     let market_id = orders.market_id;
     let mut recovery = Recovery::start(orders, deadline)?;
@@ -996,6 +1008,7 @@ async fn settle_canceled(
                     .iter()
                     .filter_map(|id| orders.orders[id].venue.clone())
                     .collect();
+                *late_open = !late.is_empty();
                 recovery.reconcile(read, &mut Streamed::default(), orders, output)?;
                 if !late.is_empty() {
                     *problem = format!("{} orders are still open", late.len());

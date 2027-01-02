@@ -996,11 +996,27 @@ impl KuruAsyncExecutionClient {
     /// order the strategy never learned of, such as one whose Relay reply was
     /// lost. Returns how many cancels it sent; `None` when there is nothing to
     /// sweep (direct order entry, or already swept). Sends nothing afterwards.
-    pub fn sweep_after_shutdown(&mut self) -> Result<Option<usize>, KuruClientError> {
-        match self.kuru2_sweep.take() {
-            Some(sweep) => sweep.run(&self.params).map(Some),
-            None => Ok(None),
+    ///
+    /// `open_orders` is whether the strategy still has orders open, or cannot
+    /// tell. With no sweep to catch them, they are logged as left resting.
+    pub fn sweep_after_shutdown(
+        &mut self,
+        open_orders: bool,
+    ) -> Result<Option<usize>, KuruClientError> {
+        let Some(sweep) = self.kuru2_sweep.take() else {
+            if open_orders {
+                crate::events::order_left_resting(
+                    "kuru2",
+                    "shutdown ended before every cancel was confirmed",
+                );
+            }
+            return Ok(None);
+        };
+        let swept = sweep.run(&self.params);
+        if let Err(error) = &swept {
+            crate::events::order_left_resting("kuru2", error);
         }
+        swept.map(Some)
     }
 
     /// Answer an action without sending it, timing it so the caller does not
@@ -1274,7 +1290,10 @@ fn run_kuru_receipt_worker(
                         && !pending.logged_poll_error
                     {
                         pending.logged_poll_error = true;
-                        eprintln!("failed to poll Kuru receipt for {tx_hash}: {error}");
+                        crate::events::order_state_unknown(
+                            "kuru2",
+                            format_args!("failed to poll the receipt of {tx_hash}: {error}"),
+                        );
                     }
                     retry_or_expire(
                         tx_hash,
@@ -1355,10 +1374,12 @@ fn retry_or_expire(
     }
     let detail = error.map_or_else(|| "no receipt".to_owned(), |error| error.to_string());
     if let Some(intent) = &pending.intent {
-        eprintln!(
-            "KURU2 Relay transaction {tx_hash} has no receipt after {KURU_RECEIPT_POLL_TIMEOUT:?} \
-             ({detail}); settling intent nonce {} from the chain",
-            intent.header.nonce
+        crate::events::order_state_unknown(
+            "kuru2",
+            format_args!(
+                "relay transaction {tx_hash} has no receipt after {KURU_RECEIPT_POLL_TIMEOUT:?} ({detail}); settling intent nonce {} from the chain",
+                intent.header.nonce
+            ),
         );
         if let Some(pending) = pending_by_hash.remove(&tx_hash) {
             pending.settled.send(Settled::NoReceipt { tx_hash, detail });

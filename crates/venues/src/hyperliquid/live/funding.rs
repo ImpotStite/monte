@@ -46,7 +46,10 @@ impl Funding {
         }
         let data = &message["data"];
         let Some(rows) = data["fundings"].as_array() else {
-            eprintln!("Hyperliquid funding without payments, not counted: {message}");
+            crate::events::funding_skipped(
+                crate::hyperliquid::VENUE,
+                format_args!("no payments: {message}"),
+            );
             return Vec::new();
         };
         // Hourly payments leave `isSnapshot` out.
@@ -61,8 +64,9 @@ impl Funding {
             let (Some(coin), Some(time_ms), Some(usdc)) =
                 (row["coin"].as_str(), row["time"].as_u64(), usdc)
             else {
-                eprintln!(
-                    "Hyperliquid funding without a valid coin, time and usdc, not counted: {row}"
+                crate::events::funding_skipped(
+                    crate::hyperliquid::VENUE,
+                    format_args!("no valid coin, time and usdc: {row}"),
                 );
                 continue;
             };

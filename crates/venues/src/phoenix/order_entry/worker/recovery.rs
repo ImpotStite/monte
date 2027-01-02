@@ -7,6 +7,7 @@ use super::super::{
     wire::{SubaccountSnapshot, parse_u64},
 };
 use super::*;
+use crate::events::Attempt;
 use crate::live_session::{drain_commands_during_recovery, next_ready_text, wait_poll_commands};
 use crate::recovery::{
     Exposure,
@@ -116,7 +117,7 @@ impl Session {
         let seen = self.tracker.cursor();
         let opened = retry_until_or_shutdown(
             deadline,
-            "Phoenix reconnect",
+            Attempt::Reconnect("Phoenix"),
             &mut self.commands,
             &self.output,
             VENUE,

@@ -13,6 +13,7 @@ use crate::live_feed_health::{
 #[cfg(test)]
 use crate::live_feed_health::{FRESH_FEED_AGE_NS, FeedAgePolicy};
 use monte_engine::SourceExchange;
+use monte_venues::events::DataLostReason;
 
 /// Data that arrives older than this marks its feed stale, and so invalid.
 pub(super) const STALE_FEED_AGE_NS: u64 = DEFAULT_STALE_FEED_AGE_NS;
@@ -32,6 +33,8 @@ pub(super) fn feed_age_change_to_hold(change: FeedAgeChange) -> FeedHold {
             age_ns,
             stale_limit_ns,
         } => FeedHold {
+            instrument: instrument.clone(),
+            reason: DataLostReason::Stale,
             message: format!(
                 "feed {instrument} stale: data arrived {:.1}s old (limit {}s); cancelling open orders and holding until it is fresh",
                 age_ns as f64 / 1e9,
@@ -45,6 +48,8 @@ pub(super) fn feed_age_change_to_hold(change: FeedAgeChange) -> FeedHold {
             age_ns,
             fresh_limit_ns,
         } => FeedHold {
+            instrument: instrument.clone(),
+            reason: DataLostReason::Stale,
             message: format!(
                 "feed {instrument} fresh again: data arrived {:.1}s old (under {}s)",
                 age_ns as f64 / 1e9,
@@ -166,6 +171,8 @@ impl FeedSilence {
             .hold_silent(market_data, now_ns)
             .into_iter()
             .map(|hold| FeedHold {
+                instrument: hold.instrument.clone(),
+                reason: DataLostReason::Stale,
                 message: format!(
                     "feed {} stale: nothing arrived for {:.1}s (limit {}s); cancelling open orders and holding until it is fresh",
                     hold.instrument,
@@ -249,6 +256,8 @@ impl FeedSequences {
                 RestartNeeds::Scalar => "a new value",
             };
             return Some(FeedHold {
+                instrument: envelope.instrument.clone(),
+                reason: DataLostReason::Restarted,
                 message: format!(
                     "feed {} receiving again; holding until it has {next}",
                     envelope.instrument
@@ -264,6 +273,8 @@ impl FeedSequences {
                 previous_session,
                 session,
             } => FeedHold {
+                instrument: instrument.clone(),
+                reason: DataLostReason::Restarted,
                 message: format!(
                     "feed {instrument} publisher session changed from {} to {} (a \
                      recorder restart or resync){}",
@@ -288,6 +299,8 @@ impl FeedSequences {
                 hold_ns,
                 ..
             } => FeedHold {
+                instrument: instrument.clone(),
+                reason: DataLostReason::Gap,
                 message: format!(
                     "feed {instrument} lost {missing} message{}: publisher_sequence {} \
                      {sequence}{}; cancelling open orders and holding for {}s",
@@ -328,6 +341,8 @@ impl FeedSequences {
             format!("feed {instrument} has its book again after a restart; no longer held for it")
         };
         Some(FeedHold {
+            instrument: instrument.clone(),
+            reason: DataLostReason::Restarted,
             message,
             holds,
             trigger: ActionTriggerType::FeedGap,
@@ -354,6 +369,8 @@ impl FeedSequences {
             .into_iter()
             .filter(|entry| !self.restarted.contains_key(&entry.instrument))
             .map(|entry| FeedHold {
+                instrument: entry.instrument.clone(),
+                reason: DataLostReason::Gap,
                 message: format!(
                     "feed {} valid again after its {}s hold for lost messages",
                     entry.instrument,
@@ -432,6 +449,8 @@ impl FeedSequences {
         market_data.set_feed_gapped(instrument, gapped);
         self.release_cycle_due = true;
         FeedHold {
+            instrument: instrument.clone(),
+            reason: DataLostReason::RecorderLost,
             message: format!("feed {instrument} recovered from losing its recorder"),
             holds: false,
             trigger: ActionTriggerType::FeedGap,

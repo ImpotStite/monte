@@ -19,6 +19,7 @@ use super::signing::{OrderSettlementInput, StarkSigner, parse_felt_hex, sign_ord
 use super::switch::{Switch, SwitchTimings};
 use super::units::MarketUnits;
 use super::{MarketKind, USER_AGENT, instrument_id_for_market};
+use crate::events::Attempt;
 use crate::live_session::{
     Interrupt, SessionEnd, disconnected, drain_commands_during_recovery, fatal,
     retry_until_or_shutdown, spawn_session_with, wait_poll_commands,
@@ -883,7 +884,7 @@ impl SessionState {
                 socket = with_switch_refresh(&rest, &mut refresh, None, async {
                     retry_until_or_shutdown(
                         deadline,
-                        "Extended account WS reconnect",
+                        Attempt::Reconnect("Extended"),
                         rx,
                         output,
                         "Extended",
@@ -1000,7 +1001,7 @@ impl SessionState {
         let market = self.config.market_name.as_str();
         retry_until_or_shutdown(
             deadline,
-            "Extended order and trade reads",
+            Attempt::Recover("Extended", "reads"),
             rx,
             output,
             "Extended",
@@ -1035,7 +1036,7 @@ impl SessionState {
     ) -> Result<f64, Interrupt> {
         retry_until_or_shutdown(
             deadline,
-            "Extended position read",
+            Attempt::Recover("Extended", "position"),
             rx,
             output,
             "Extended",
@@ -1134,6 +1135,7 @@ async fn run_worker(
                 return;
             }
             SessionEnd::Disconnected(reason) => {
+                crate::events::connection_dropped(super::VENUE, &reason);
                 // The retry helpers bound retry starts. Also bound in-flight
                 // reads, switch refreshes and the final re-arm.
                 let deadline = Instant::now() + reconnect_limit;
@@ -1141,7 +1143,10 @@ async fn run_worker(
                 let recovery = Box::pin(state.recover(ws, &mut rx, &output, &reason, deadline));
                 let result = before_recovery_deadline(deadline, &reason, recovery).await;
                 ws = match result {
-                    Ok(socket) => socket,
+                    Ok(socket) => {
+                        crate::events::connection_restored(super::VENUE);
+                        socket
+                    }
                     Err(failure) => {
                         let error = match failure {
                             Interrupt::Lost(err) => ExecutionError::new(err),
@@ -1176,7 +1181,11 @@ async fn stop_after_fatal(
     let (rest, market) = (state.rest.clone(), state.config.market_name.clone());
     let mut first_cancel = tokio::spawn(async move {
         if let Err(err) = rest.mass_cancel_market(&market).await {
-            eprintln!("Extended cancel after a fatal error failed: {err}");
+            if may_land {
+                crate::events::order_cancel_failed(Some(super::VENUE), None, &err)
+            } else {
+                crate::events::order_left_resting(super::VENUE, &err)
+            };
         }
     });
     let finished = timeout(FATAL_CANCEL_WAIT, &mut first_cancel).await.is_ok();
@@ -1192,7 +1201,7 @@ async fn stop_after_fatal(
     if may_land {
         state.wait_out_order_hold().await;
         if let Err(err) = state.mass_cancel().await {
-            eprintln!("Extended second cancel after a fatal error failed: {err}");
+            crate::events::order_left_resting(super::VENUE, &err);
         }
     }
     if !finished {
@@ -1206,10 +1215,11 @@ async fn shutdown_cleanup(state: &mut SessionState) {
     if state.tracker.has_live_orders()
         && let Err(err) = state.mass_cancel().await
     {
-        eprintln!("Extended shutdown cancel failed, leaving switch armed: {err}");
+        crate::events::order_left_resting(super::VENUE, &err);
         return;
     }
     if state.outcome_unknown {
+        crate::events::dead_man_switch_left_armed(super::VENUE, "a placement is unconfirmed");
         return;
     }
     state.switch.finish_attempt().await;
@@ -1217,10 +1227,13 @@ async fn shutdown_cleanup(state: &mut SessionState) {
     match state.rest.fetch_open_orders(None).await {
         Ok(open) if open.is_empty() => {
             if let Err(err) = state.rest.set_deadmanswitch(0).await {
-                eprintln!("Extended switch disarm failed: {err}");
+                crate::events::dead_man_switch_left_armed(super::VENUE, &err);
             }
         }
-        _ => eprintln!("Extended open orders may remain, leaving switch armed"),
+        _ => crate::events::dead_man_switch_left_armed(
+            super::VENUE,
+            "open orders may remain on the account",
+        ),
     }
 }
 

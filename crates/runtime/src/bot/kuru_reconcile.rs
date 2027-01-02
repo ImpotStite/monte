@@ -451,9 +451,9 @@ fn run_reconcile_loop(
                     return;
                 }
                 consecutive_errors += 1;
-                eprintln!(
-                    "KURU2 reconciliation read failed ({consecutive_errors}/{max_errors}): \
-                     {read_error}"
+                monte_venues::events::position_check_failed(
+                    "kuru2",
+                    format_args!("{consecutive_errors}/{max_errors}: {read_error}"),
                 );
                 if consecutive_errors >= max_errors {
                     let _ = fatal_tx.send(ExecutionError::new(format!(
@@ -544,10 +544,12 @@ fn reconcile_pass(
         }
         if attempt + 1 < confirm_attempts {
             if let Some(first_reason) = active.values().next() {
-                eprintln!(
-                    "KURU2 reconciliation mismatch (attempt {}/{confirm_attempts}, block \
-                     {block_number}), re-checking: {first_reason}",
-                    attempt + 1
+                monte_venues::events::position_mismatch(
+                    "kuru2",
+                    format_args!(
+                        "attempt {}/{confirm_attempts}, block {block_number}: {first_reason}",
+                        attempt + 1
+                    ),
                 );
             }
             persisting = Some(active);

@@ -264,6 +264,18 @@ pub(super) enum CliMode {
     Live(ShadowLiveSettings),
 }
 
+impl CliMode {
+    /// The execution mode's name if it runs the strategy, else `None`.
+    pub(super) fn runs_strategy_as(&self) -> Option<&'static str> {
+        match self {
+            Self::ValidateOnly | Self::DryRun => None,
+            Self::ShadowLive(_) => Some("shadow-live"),
+            Self::LiveSim { .. } => Some("live-sim"),
+            Self::Live(_) => Some("live"),
+        }
+    }
+}
+
 /// `Debug` is written out to redact `nats_addr`, which carries the NATS
 /// credentials.
 #[derive(Clone, Default, PartialEq, Eq)]

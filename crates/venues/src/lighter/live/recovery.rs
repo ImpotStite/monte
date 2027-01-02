@@ -28,6 +28,7 @@
 
 use super::super::orders::{CancelAction, ClientIndex, MAX_BATCH, recovery::Recovery};
 use super::{Session, VENUE, open_session};
+use crate::events::Attempt;
 use crate::live_session::{SessionEnd, fatal, next_json, position_confirmed, retry_until};
 use crate::recovery::{Action, Reply, Step, driver::SweepSchedule};
 use crate::worker::{WorkerCommand, now_timestamp_ns};
@@ -50,10 +51,7 @@ const MAX_LOOKUPS: usize = 50;
 impl Session {
     /// Reconnect and settle every open order. An error ends the session.
     pub(super) async fn recover(&mut self, reason: String) -> Result<(), SessionEnd> {
-        eprintln!(
-            "Lighter connection lost ({reason}); reconnecting to settle {} open orders",
-            self.orders.open_orders().len()
-        );
+        crate::events::connection_dropped_with(VENUE, self.orders.open_orders().len(), &reason);
         let lost = self.orders.lose_connection(now_timestamp_ns());
         self.output.emit_all(lost);
         let started = Instant::now();
@@ -75,7 +73,7 @@ impl Session {
                 Step::Connect => {
                     timeout_at(
                         deadline,
-                        retry_until(deadline, "Lighter reconnect", async || {
+                        retry_until(deadline, Attempt::Reconnect("Lighter"), async || {
                             self.reconnect(&mut recovery).await
                         }),
                     )
@@ -106,7 +104,9 @@ impl Session {
                             .map_err(|_| mismatch.take().map(fatal).unwrap_or_else(expired))??;
                     let read = |result: Result<Vec<serde_json::Value>, String>| {
                         result
-                            .inspect_err(|e| eprintln!("Lighter recovery read failed: {e}"))
+                            .inspect_err(|e| {
+                                crate::events::connection_recovery_failed(VENUE, "reads", e)
+                            })
                             .ok()
                     };
                     // Validate frames already queued during the REST pass in
@@ -188,7 +188,7 @@ impl Session {
             if step == Step::Connect && self.taker.is_some() {
                 let url = self.websocket_url.clone();
                 let until = recovery.episode.deadline();
-                let connect = retry_until(until, "Lighter taker reconnect", async || {
+                let connect = retry_until(until, Attempt::Reconnect("Lighter"), async || {
                     super::connect(&url).await
                 });
                 let socket = timeout_at(until, self.protected(&recovery, connect))
@@ -247,10 +247,10 @@ impl Session {
         recovery.finish(&mut self.orders);
         self.last_frame = Instant::now();
         self.opened = Instant::now();
-        eprintln!(
-            "Lighter reconnected after {:.1}s; position {}",
-            started.elapsed().as_secs_f64(),
-            self.orders.position_text(self.orders.position())
+        crate::events::connection_restored_at(
+            VENUE,
+            started.elapsed(),
+            &self.orders.position_text(self.orders.position()),
         );
         Ok(())
     }
@@ -292,9 +292,11 @@ impl Session {
             match action {
                 Action::CancelMarket if self.taker.is_none() => {
                     let orders = tokio::sync::Mutex::new(&mut self.orders);
-                    retry_until(deadline, "Lighter sweep", async || {
-                        super::sweep_key(&orders, 0, &self.rest).await
-                    })
+                    retry_until(
+                        deadline,
+                        Attempt::Recover("Lighter", "cancel"),
+                        async || super::sweep_key(&orders, 0, &self.rest).await,
+                    )
                     .await
                 }
                 Action::CancelByKey(targets) => {
@@ -343,7 +345,7 @@ impl Session {
     }
 
     fn lost_again(&mut self, recovery: &mut Recovery, reason: String) -> Result<(), SessionEnd> {
-        eprintln!("Lighter connection lost again ({reason})");
+        crate::events::connection_reconnect_failed(VENUE, &reason);
         self.orders.lose_connection(now_timestamp_ns());
         recovery.episode.lost().map_err(fatal)
     }
@@ -430,26 +432,30 @@ async fn sweep_indexes(
     deadline: Instant,
 ) -> Result<(), String> {
     let rest = rest.ok_or("missing Lighter recovery key")?;
-    retry_until(deadline, "Lighter key sweep", async || {
-        // A disconnect or failed send can consume any prefix of a batch.
-        if std::mem::replace(&mut refresh, true) || orders.lock().await.nonce_unknown(key) {
-            let nonce = rest.next_nonce().await?;
-            orders.lock().await.reset_nonce(key, nonce);
-        }
-        for chunk in indexes.chunks(MAX_BATCH) {
-            let batch = orders
-                .lock()
-                .await
-                .cancel_indexes(key, chunk, now_timestamp_ns())?;
-            let reply = rest.send(&batch).await?;
-            orders.lock().await.sweep_reply(&batch, &reply);
-            if let super::SendReply::Refused { code, message } = reply {
-                return Err(format!(
-                    "Lighter refused recovery cancels ({code:?}): {message}"
-                ));
+    retry_until(
+        deadline,
+        Attempt::Recover("Lighter", "cancel"),
+        async || {
+            // A disconnect or failed send can consume any prefix of a batch.
+            if std::mem::replace(&mut refresh, true) || orders.lock().await.nonce_unknown(key) {
+                let nonce = rest.next_nonce().await?;
+                orders.lock().await.reset_nonce(key, nonce);
             }
-        }
-        Ok(())
-    })
+            for chunk in indexes.chunks(MAX_BATCH) {
+                let batch = orders
+                    .lock()
+                    .await
+                    .cancel_indexes(key, chunk, now_timestamp_ns())?;
+                let reply = rest.send(&batch).await?;
+                orders.lock().await.sweep_reply(&batch, &reply);
+                if let super::SendReply::Refused { code, message } = reply {
+                    return Err(format!(
+                        "Lighter refused recovery cancels ({code:?}): {message}"
+                    ));
+                }
+            }
+            Ok(())
+        },
+    )
     .await
 }
