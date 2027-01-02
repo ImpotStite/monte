@@ -34,10 +34,7 @@ where
     let last_fingerprint = match file_fingerprint(&path) {
         Ok(fingerprint) => Some(fingerprint),
         Err(error) => {
-            eprintln!(
-                "failed to stat market-data config {}: {error:#}",
-                path.display()
-            );
+            crate::events::config_stat_failed(&path, &error);
             None
         }
     };
@@ -75,10 +72,7 @@ async fn watch_config_file<T, F, Fut>(
         let fingerprint = match file_fingerprint(&path) {
             Ok(fingerprint) => fingerprint,
             Err(error) => {
-                eprintln!(
-                    "failed to stat market-data config {}: {error:#}",
-                    path.display()
-                );
+                crate::events::config_stat_failed(&path, &error);
                 continue;
             }
         };
@@ -98,10 +92,7 @@ async fn watch_config_file<T, F, Fut>(
                 }
             }
             Err(error) => {
-                eprintln!(
-                    "failed to refresh market-data config {}: {error:#}",
-                    path.display()
-                );
+                crate::events::config_refresh_failed(&path, &error);
             }
         }
     }

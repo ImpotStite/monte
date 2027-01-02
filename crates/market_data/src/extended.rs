@@ -21,6 +21,7 @@
 
 use crate::avro_files::require_segment_spool;
 use crate::background_avro_writer::{BackgroundAvroWriter, WriterQueue};
+use crate::events::ConnectionLog;
 use crate::level_events::{Level, LevelPayload, TradeExtra};
 use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
@@ -353,7 +354,8 @@ impl MarketRuntime {
     async fn run(&mut self, run_seconds: Option<Duration>) -> Result<()> {
         let name = self.definition.market_name.clone();
         let steps = (Self::connect_in_turn, Self::record, Self::forget_book);
-        record_connections_with(run_seconds, self, (), steps)
+        let logged = ConnectionLog::for_market("extended", &name);
+        record_connections_with(logged, run_seconds, self, (), steps)
             .await
             .with_context(|| format!("Extended {name} recording ended"))
     }
@@ -1414,8 +1416,20 @@ mod tests {
             let (ws_url, opened) = runtime.block_on(stream_sessions(false, sessions));
             let before = now_timestamp_ns().unwrap() as u64 - 1_000_000_000;
             let app = test_app(root, ws_url);
+            let recording = crate::events::recording::Recording::start();
             let error = run_until_done(&runtime, || app.run()).expect_err("gave up");
             let error = format!("{error:#}");
+            let logged = recording.take();
+            let of = |event: &str| -> Vec<_> {
+                logged
+                    .iter()
+                    .filter(|fields| fields["event"] == event)
+                    .map(|fields| fields["symbol"].as_str())
+                    .collect()
+            };
+            // Each says which market, as the other may be fine.
+            assert_eq!(of("market_data.feed.dropped"), ["BTC-USD"; 3]);
+            assert_eq!(of("market_data.feed.restored"), ["BTC-USD"; 2]);
             assert!(
                 error.contains("Extended BTC-USD") && error.contains("gave up after 3 reconnects"),
                 "{error}"

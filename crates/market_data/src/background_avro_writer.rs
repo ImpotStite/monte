@@ -366,7 +366,13 @@ mod tests {
             |_: &mut usize| Ok(vec![writer.rotation_queue()]),
         );
         let mut attempts = 0;
-        let run = record_connections(Some(Duration::from_secs(5)), &mut attempts, (), steps);
+        let run = record_connections(
+            crate::events::ConnectionLog::new("test"),
+            Some(Duration::from_secs(5)),
+            &mut attempts,
+            (),
+            steps,
+        );
         let error = run.await.unwrap_err();
         assert!(error.to_string().contains("disk full"), "{error:#}");
         assert_eq!(attempts, 2);

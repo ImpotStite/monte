@@ -246,7 +246,11 @@ impl App {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.config.ws_url {
-            eprintln!("Upbit websocket URL changed; restart required to apply connection settings");
+            crate::events::restart_required(
+                "upbit",
+                crate::events::RestartSetting::Connection,
+                "websocket URL",
+            );
             return Ok(());
         }
 
@@ -259,7 +263,7 @@ impl App {
         if !new_markets.is_empty() {
             for market in &new_markets {
                 self.add_market(&new_config, market.clone())?;
-                eprintln!("hot-added Upbit market {}", market.market);
+                crate::events::market_added("upbit", None, &market.market);
             }
             let codes = self.subscribed_codes();
             self.send_subscription(ws, &codes).await?;

@@ -29,6 +29,7 @@ pub mod crystal;
 pub mod databento;
 pub mod diagnostics;
 pub mod edgex;
+mod events;
 mod evm_abi;
 pub mod evm_rpc;
 pub mod extended;

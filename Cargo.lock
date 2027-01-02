@@ -1750,6 +1750,8 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
  "zstd 0.13.6",
 ]
 

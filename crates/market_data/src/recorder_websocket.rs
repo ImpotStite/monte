@@ -15,6 +15,7 @@
 //! exiting: see [`record_connections`].
 
 use crate::background_avro_writer::WriterQueue;
+use crate::events::{ConnectionLog, Retry};
 use crate::recorder_common::{ShutdownSignal, now_timestamp_ns};
 use futures_util::{FutureExt, Stream, StreamExt};
 use std::{
@@ -534,9 +535,15 @@ impl Reconnects {
             delay = delay.max(RATE_LIMIT_DELAY);
         }
         self.in_a_row += 1;
-        let in_a_row = self.in_a_row;
-        eprintln!("{error:#}; reconnecting in {delay:?} ({in_a_row}/{limit})");
         Ok(delay)
+    }
+
+    /// The reconnect [`Self::next_delay`] just allowed, for its log line.
+    fn retry(&self, delay: Duration) -> Retry {
+        Retry {
+            delay,
+            attempt: Some((self.in_a_row, self.limit)),
+        }
     }
 }
 
@@ -554,8 +561,10 @@ pub(crate) type Session<'a> = (
 /// ends it. `connect` opens and subscribes each connection, and `record`
 /// records from it until it ends. Once one is lost, `forget_books` empties
 /// its books, and reconnects in a row back off from 250 ms to 10 s until the
-/// limit, or an error no connection recovers from (see `is_lost`).
+/// limit, or an error no connection recovers from (see `is_lost`). Each loss,
+/// failed reconnect and recovery is logged as an event of `logged`.
 pub(crate) async fn record_connections<A, S, C, Connect, Record, Forget>(
+    logged: ConnectionLog<'_>,
     run_seconds: Option<Duration>,
     app: &mut A,
     state: S,
@@ -570,7 +579,14 @@ where
         None => connect(app).await,
         Some(delay) => reconnect_after(delay, connect(app)).await,
     };
-    record_connections_with(run_seconds, app, state, (connect, record, forget_books)).await
+    record_connections_with(
+        logged,
+        run_seconds,
+        app,
+        state,
+        (connect, record, forget_books),
+    )
+    .await
 }
 
 /// Wait `delay`, then `connect`, which is lost if it takes [`RECONNECT_TIMEOUT`].
@@ -590,6 +606,7 @@ pub(crate) async fn reconnect_after<C>(
 /// reconnect (`None` for the first connect), which it must pass to
 /// [`reconnect_after`]. A stop drops it at any await.
 pub(crate) async fn record_connections_with<A, S, C, Connect, Record, Forget>(
+    logged: ConnectionLog<'_>,
     run_seconds: Option<Duration>,
     app: &mut A,
     mut state: S,
@@ -622,7 +639,9 @@ where
             return Err(error);
         }
         let writers = forget_books(app)?;
+        let cause = format!("{error:#}");
         let mut delay = reconnects.next_delay(error, health.healthy)?;
+        logged.dropped(&cause, reconnects.retry(delay));
         // Keep one timer across attempts. Rotation must neither cancel an
         // in-flight handshake nor restart the delay after a failed attempt.
         let rotation = async {
@@ -645,11 +664,16 @@ where
                 () = tokio::time::sleep_until(stop_at.unwrap_or_else(Instant::now)), if stop_at.is_some() => return Ok(()),
                 result = &mut rotation => return result,
                 attempt = connect(app, &mut state, Some(delay)) => match attempt {
-                    Ok(connection) => break connection,
+                    Ok(connection) => {
+                        logged.restored();
+                        break connection;
+                    }
                     Err(error) => error,
                 },
             };
+            let cause = format!("{error:#}");
             delay = reconnects.next_delay(error, false)?;
+            logged.reconnect_failed(&cause, reconnects.retry(delay));
         };
     }
 }
@@ -920,7 +944,13 @@ mod tests {
             },
             |_: &mut [usize; 2]| Ok(Vec::new()),
         );
-        let run = record_connections(run_seconds, &mut counts, (), steps);
+        let run = record_connections(
+            ConnectionLog::new("test"),
+            run_seconds,
+            &mut counts,
+            (),
+            steps,
+        );
         let ended = tokio::time::timeout(RECONNECT_TIMEOUT / 2, run).await;
         (ended.expect("ended before a reconnect timed out"), counts)
     }
@@ -946,6 +976,33 @@ mod tests {
             let (result, counts) = drive(Some(Duration::from_millis(200)), connects).await;
             assert!(result.is_ok() && counts == counted, "{result:?} {counts:?}");
         }
+    }
+
+    /// One outage is one `dropped`, however many attempts ending it takes, so
+    /// that counting drops counts outages.
+    #[tokio::test]
+    async fn an_outage_is_logged_as_one_drop() {
+        let recording = crate::events::recording::Recording::start();
+        let refused = || Err(WsError::Io(io::ErrorKind::ConnectionRefused.into()).into());
+        // Lost, two attempts refused, restored, lost again: one over the limit.
+        let _ = drive(None, vec![Ok(()), refused(), refused(), Ok(())]).await;
+        let events = recording.take();
+        let logged: Vec<_> = events
+            .iter()
+            .map(|event| {
+                let attempt = event.get("attempt").map_or("", String::as_str);
+                (&*event["event"], &*event["venue"], attempt)
+            })
+            .collect();
+        assert_eq!(
+            logged,
+            [
+                ("market_data.feed.dropped", "test", "1"),
+                ("market_data.feed.reconnect_failed", "test", "2"),
+                ("market_data.feed.reconnect_failed", "test", "3"),
+                ("market_data.feed.restored", "test", ""),
+            ]
+        );
     }
 
     /// A rate limit frees up by the minute, so quick retries would only use it up.

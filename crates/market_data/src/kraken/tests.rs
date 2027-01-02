@@ -894,3 +894,70 @@ fn kraken_futures_verifies_before_publishing_and_batches_one_read() {
     });
     let _ = fs::remove_dir_all(&root);
 }
+
+/// Spot and futures share this recorder, so each event must say which it is.
+#[tokio::test]
+async fn events_name_the_recorder_they_came_from() {
+    let root = temp_root("event-venue");
+    let _env = crate::test_env::env_guard(&[
+        ("MARKET_DATA_SEGMENT_SPOOL", Some("none")),
+        ("MARKET_DATA_NATS_URL", None),
+        ("NATS_URL", None),
+        ("NATS_ADDR", None),
+    ]);
+    for (venue, pair, first, added) in [
+        (
+            "kraken",
+            PAIR,
+            market(PAIR, "USDCUSD", 4),
+            market("BTC/USD", "BTCUSD", 1),
+        ),
+        (
+            "kraken_futures",
+            "PF_USDCUSD",
+            futures_product("PF_USDCUSD", "KRAKEN.USDCUSDP"),
+            futures_product("PF_XBTUSD", "KRAKEN.BTCUSDP"),
+        ),
+    ] {
+        let mut app = test_app_for(&root.join(venue), vec![first]);
+        let config = |ws_url: &str, markets| Config {
+            futures: app.futures,
+            ws_url: ws_url.to_string(),
+            data_dir: app.data_dir.clone(),
+            run_seconds: None,
+            segment_duration: crate::test_env::ONE_SEGMENT,
+            avro_codec: AvroCodecChoice::Null,
+            book_depth: app.book_depth,
+            markets,
+        };
+        let adds = config(&app.ws_url, vec![added]);
+        let moves = config("ws://127.0.0.1:2", Vec::new());
+        let mut ws = futures_util::sink::drain().sink_map_err(|never| match never {});
+        let recording = crate::events::recording::Recording::start();
+        app.refresh_config(&mut ws, adds).await.unwrap();
+        app.refresh_config(&mut ws, moves).await.unwrap();
+        let mut books = MESSAGES
+            .lines()
+            .filter(|line| line.contains("\"channel\":\"book\""))
+            .map(|line| line.replace(PAIR, pair));
+        let now = now_timestamp_ns().unwrap();
+        app.handle_text(&books.next().unwrap(), now).unwrap();
+        app.handle_text(&corrupt(&books.next().unwrap()), now + 1)
+            .unwrap();
+        let events = recording.take();
+        let logged: Vec<_> = events
+            .iter()
+            .map(|event| (&*event["event"], &*event["venue"]))
+            .collect();
+        assert_eq!(
+            logged,
+            [
+                ("market_data.market.added", venue),
+                ("market_data.config.restart_required", venue),
+                ("market_data.book.lost", venue),
+            ]
+        );
+        app.close_writers().unwrap();
+    }
+    let _ = fs::remove_dir_all(&root);
+}

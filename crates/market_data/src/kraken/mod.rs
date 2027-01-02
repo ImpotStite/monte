@@ -20,6 +20,7 @@ mod config;
 
 use crate::background_avro_writer::BackgroundAvroWriter;
 use crate::config_refresh::{recv_refresh, spawn_config_watcher};
+use crate::events::{BookLoss, LostReason};
 use crate::level_events::{ArchivedTradeSide, LevelPayload, TradeExtra};
 use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
@@ -104,6 +105,11 @@ async fn run(futures: bool) -> Result<()> {
     let flush_result = app.flush_live();
     let close_result = app.close_writers();
     result.and(flush_result).and(close_result)
+}
+
+/// The `venue` of a log event: the name its recorder was started with.
+fn log_venue(futures: bool) -> &'static str {
+    if futures { "kraken_futures" } else { "kraken" }
 }
 
 struct App {
@@ -294,7 +300,11 @@ impl App {
         S: Sink<Message, Error = WsError> + Unpin,
     {
         if new_config.ws_url != self.ws_url || new_config.book_depth != self.book_depth {
-            eprintln!("Kraken websocket or depth settings changed; restart required to apply them");
+            crate::events::restart_required(
+                log_venue(self.futures),
+                crate::events::RestartSetting::Connection,
+                "websocket or depth settings",
+            );
             return Ok(());
         }
         let new_markets = new_config
@@ -306,7 +316,7 @@ impl App {
             let pair = market.pair.clone();
             self.add_market(market)?;
             self.subscribe(ws, std::slice::from_ref(&pair)).await?;
-            eprintln!("hot-added Kraken pair {pair}");
+            crate::events::market_added(log_venue(self.futures), None, &pair);
         }
         Ok(())
     }
@@ -575,9 +585,15 @@ impl App {
                 market.consecutive_mismatches
             );
         }
-        eprintln!(
-            "{VENUE} {symbol} book checksum {checksum} does not match Kraken's {expected}; \
-             unseeding and resubscribing for a new snapshot"
+        BookLoss::other(
+            LostReason::ChecksumMismatch,
+            format!("expected {expected}, computed {checksum}"),
+        )
+        .log(
+            log_venue(market.config.futures),
+            None,
+            &symbol,
+            Some(market.consecutive_mismatches),
         );
         resubscribe.push(symbol);
         Ok(())

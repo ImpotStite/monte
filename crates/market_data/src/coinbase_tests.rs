@@ -1341,6 +1341,7 @@ fn fast_path_and_fallback_routing_handle_canonical_and_reordered_frames() {
 
 /// If the Exchange socket connects and immediately fails with a venue error,
 /// reconnect backoff must escalate rather than resetting to the initial delay.
+/// Each loss and recovery is logged, but not the first connection.
 #[test]
 fn exchange_backoff_escalates_on_immediate_post_connect_errors() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1413,7 +1414,22 @@ fn exchange_backoff_escalates_on_immediate_post_connect_errors() {
             ("COINBASE_EXCHANGE_WS_URL", Some(exchange_url.as_str())),
         ],
         |root| {
+            let recording = crate::events::recording::Recording::start();
             record_one_snapshot(&runtime, root);
+            let events = recording.take();
+            let logged: Vec<_> = events
+                .iter()
+                .filter(|event| {
+                    event
+                        .get("connection")
+                        .is_some_and(|name| name == "exchange")
+                })
+                .map(|event| &*event["event"])
+                .collect();
+            let outage = ["market_data.feed.dropped", "market_data.feed.restored"];
+            // The venue drops its last connection as the test ends, which the
+            // recorder may see, and log, before it stops.
+            assert_eq!(logged[..4.min(logged.len())], [outage, outage].concat());
             let gaps = gaps_rx.blocking_recv().unwrap();
             assert_eq!(gaps.len(), 2, "{gaps:?}");
             // Initial test delay is 50 ms; second immediate post-connect error
@@ -1425,6 +1441,78 @@ fn exchange_backoff_escalates_on_immediate_post_connect_errors() {
             assert!(
                 gaps[1] >= Duration::from_millis(85),
                 "second retry did not back off after post-connect error: {gaps:?}"
+            );
+        },
+    );
+}
+
+/// An Exchange connection that cannot open at startup is an outage like any
+/// other: one `dropped`, a `reconnect_failed` for each further failure, and a
+/// `restored` once it opens.
+#[test]
+fn a_failed_exchange_startup_is_logged_as_one_outage() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    let (l2_url, exchange_url) = runtime.block_on(async move {
+        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let exchange = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let urls = [&l2, &exchange].map(|it| format!("ws://{}", it.local_addr().unwrap()));
+        tokio::spawn(async move {
+            let (stream, _) = l2.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            for _ in 0..2 {
+                let _ = ws.next().await;
+            }
+            ws.send(Message::Text(snapshot("AAVE-USD").to_string().into()))
+                .await
+                .unwrap();
+            let _ = done_rx.await;
+            let _ = ws.send(Message::Close(None)).await;
+        });
+        tokio::spawn(async move {
+            // Hang up on two handshakes before accepting one.
+            for _ in 0..2 {
+                drop(exchange.accept().await.unwrap());
+            }
+            let (stream, _) = exchange.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let _ = ws.next().await;
+            ping_barrier(&mut ws).await;
+            let _ = done_tx.send(());
+            // Stay open until the recorder leaves.
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+        let [l2_url, exchange_url] = urls;
+        (l2_url, exchange_url)
+    });
+    with_recorder_env(
+        &runtime,
+        "coinbase_exchange_startup_outage",
+        &["AAVE-USD"],
+        &[
+            ("COINBASE_WS_URL", Some(l2_url.as_str())),
+            ("COINBASE_EXCHANGE_WS_URL", Some(exchange_url.as_str())),
+        ],
+        |root| {
+            let recording = crate::events::recording::Recording::start();
+            record_one_snapshot(&runtime, root);
+            let events = recording.take();
+            let logged: Vec<_> = events
+                .iter()
+                .filter(|event| {
+                    event
+                        .get("connection")
+                        .is_some_and(|name| name == "exchange")
+                })
+                .map(|event| &*event["event"])
+                .collect();
+            assert_eq!(
+                logged,
+                [
+                    "market_data.feed.dropped",
+                    "market_data.feed.reconnect_failed",
+                    "market_data.feed.restored",
+                ]
             );
         },
     );

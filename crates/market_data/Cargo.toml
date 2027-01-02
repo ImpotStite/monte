@@ -40,12 +40,14 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 zstd.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "sync", "time", "signal"] }
 tokio-tungstenite.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 monte-execution.workspace = true
 monte-post-trade.workspace = true
 monte-simulator.workspace = true
 monte-strategy.workspace = true
+tracing-subscriber.workspace = true
 
 # Cargo builds examples without running their tests unless told to.
 [[example]]

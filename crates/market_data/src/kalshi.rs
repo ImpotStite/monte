@@ -20,6 +20,7 @@
 
 use crate::background_avro_writer::BackgroundAvroWriter;
 use crate::binance::FastGapLog as GapLog;
+use crate::events::{BookLost, LostReason};
 use crate::level_events::{
     ArchivedTradeSide, Level, LevelChange, LevelPayload, TradeExtra, is_print,
 };
@@ -986,17 +987,29 @@ impl App {
                         // Ignoring them would freeze the books.
                         let restarted = self.repeated_deltas >= MAX_REPEATED_DELTAS;
                         if restarted {
-                            eprintln!(
-                                "Kalshi orderbook seq restarted on sid={sid}: last {prev}, now {seq}; unseeding the books and requesting snapshots"
-                            );
+                            let detail =
+                                format!("sequence numbers restarted: last {prev}, now {seq}");
+                            BookLost {
+                                venue: "kalshi",
+                                category: None,
+                                symbol: None,
+                                reason: LostReason::SequenceRestarted,
+                                detail: &detail,
+                                gaps_in_a_row: None,
+                            }
+                            .log();
                             repeated = false;
                         }
                         let skipped = seq > prev.saturating_add(1);
                         if skipped && let Some(gaps) = self.gap_log.record(rx_ns) {
-                            eprintln!(
-                                "Kalshi orderbook seq gaps={gaps} since last logged (latest sid={sid}: expected {}, got {seq}); each unseeds the books and requests snapshots",
-                                prev + 1
-                            );
+                            crate::events::BookGap {
+                                venue: "kalshi",
+                                expected: Some(prev + 1),
+                                got: Some(seq),
+                                unreported: Some(gaps - 1),
+                                ..Default::default()
+                            }
+                            .log();
                         }
                         if skipped || restarted {
                             for rt in self.markets.values_mut() {
@@ -1132,10 +1145,16 @@ impl App {
                     Ok(Some(c)) => c,
                     Ok(None) => return Ok(()),
                     Err(()) => {
-                        eprintln!(
-                            "Kalshi event book drift on {} (negative level after delta_fp={}); unseeding and requesting snapshot",
-                            rt.ticker, m.delta_fp
-                        );
+                        let detail = format!("negative level after delta_fp={}", m.delta_fp);
+                        BookLost {
+                            venue: "kalshi",
+                            category: None,
+                            symbol: Some(&rt.ticker),
+                            reason: LostReason::InvalidLevel,
+                            detail: &detail,
+                            gaps_in_a_row: None,
+                        }
+                        .log();
                         rt.book.clear();
                         rt.missed_seq = env.seq;
                         rt.record_event(KalshiEventRow {
@@ -1196,10 +1215,16 @@ impl App {
                     Ok(Some(c)) => c,
                     Ok(None) => return Ok(()),
                     Err(()) => {
-                        eprintln!(
-                            "Kalshi perp book drift on {} (negative level after delta={}); unseeding and requesting snapshot",
-                            rt.ticker, m.delta
-                        );
+                        let detail = format!("negative level after delta={}", m.delta);
+                        BookLost {
+                            venue: "kalshi",
+                            category: None,
+                            symbol: Some(&rt.ticker),
+                            reason: LostReason::InvalidLevel,
+                            detail: &detail,
+                            gaps_in_a_row: None,
+                        }
+                        .log();
                         rt.book.clear();
                         rt.missed_seq = env.seq;
                         rt.record_event(KalshiEventRow {

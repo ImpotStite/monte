@@ -33,6 +33,7 @@ Related docs:
   - [Direct Ring Size](#direct-ring-size)
   - [Direct Waker](#direct-waker)
 - [Log Format](#log-format)
+  - [Log Events](#log-events)
 - [Supervision Checklist](#supervision-checklist)
 - [Replay Readiness](#replay-readiness)
 
@@ -331,8 +332,8 @@ instead.
   same protocol version. A mismatch is refused when the reader connects.
 - **Verification:** the recorder logs `serving direct market data at <path>` at
   startup, and `direct reader "<name>" reads <subject>` for each
-  subscription. If it can't open the socket, it logs `direct market data
-  disabled` with the reason, and keeps recording and publishing to NATS.
+  subscription. If it can't open the socket, it logs
+  `market_data.publish.direct_disabled` with the reason, and keeps recording and publishing to NATS.
 
 ### Direct Ring Size
 
@@ -441,10 +442,10 @@ becomes one JSON object:
 - **Every JSON line** has `timestamp`, `level` and `target`, the code module that
   logged it, and nearly all have `message`. A recorder's lines also have `venue`,
   the name it was started with. Some lines add fields of their own.
-- **Most lines are still plain text**, even with `json`. So far only the startup
-  line, the error a recorder exits with, and warnings from some libraries it uses
-  go through `tracing`; the rest are being moved over. Until then, a log reader
-  must accept both.
+- **Many lines are still plain text**, even with `json`. The [events below](#log-events),
+  the startup line, the error a recorder exits with, and warnings from some
+  libraries it uses go through `tracing`; the rest are being moved over. Until
+  then, a log reader must accept both.
 - **Set it in the process environment.** A value in a `.env` file is read too
   late to apply. An unknown value logs a warning and uses `text`.
 - **A slow log reader does not hold up recording.** A background thread writes
@@ -466,6 +467,77 @@ fn main() -> anyhow::Result<()> {
     monte_market_data::feed_thread::run(monte_market_data::okx::run_from_env())
 }
 ```
+
+### Log Events
+
+Match alerts on `event`, not on the message: an event keeps its name when the
+message is reworded. For example, a lost connection logs:
+
+```json
+{"attempt":1,"attempt_limit":10,"category":"swap","error":"OKX swap websocket silent for 30s (fast)","event":"market_data.feed.dropped","level":"WARN","message":"connection lost; reconnecting","retry_ms":250,"target":"monte_market_data::events","timestamp":"2027-01-01T00:00:00.000000Z","venue":"okx"}
+```
+
+| Event | Level | Fields | Meaning |
+| --- | --- | --- | --- |
+| `market_data.feed.dropped` | WARN | `attempt`, `attempt_limit`, `category`, `connection`, `error`, `retry_ms`, `symbol`, `venue` | A connection was lost. Logged once per outage. |
+| `market_data.feed.reconnect_failed` | WARN | `attempt`, `attempt_limit`, `category`, `connection`, `error`, `retry_ms`, `symbol`, `venue` | An attempt to replace it failed. |
+| `market_data.feed.restored` | INFO | `category`, `connection`, `symbol`, `venue` | It was replaced. |
+| `market_data.book.gap` | WARN | `category`, `channel`, `expected`, `gaps_in_a_row`, `got`, `symbol`, `unreported`, `venue` | A book update was missed. The book is unusable until a new snapshot. |
+| `market_data.book.lost` | WARN | `category`, `detail`, `gaps_in_a_row`, `reason`, `symbol`, `venue` | The recorder discarded a book for another `reason`, listed below. It is unusable until a new snapshot. |
+| `market_data.market.added` | INFO | `category`, `symbol`, `venue` | [Config refresh](#config-refresh) added a market. |
+| `market_data.config.restart_required` | ERROR | `detail`, `setting`, `venue` | A changed `setting`, listed below, needs a restart. The new config was not applied. |
+| `market_data.config.stat_failed` | WARN | `error`, `path` | The config file could not be checked for changes. |
+| `market_data.config.refresh_failed` | ERROR | `error`, `path` | The config file changed but could not be loaded. |
+| `market_data.publish.connect_failed` | WARN | `error` | Could not connect to NATS. It retries. |
+| `market_data.publish.connection_dropped` | WARN | `error` | The NATS connection was lost. It reconnects. |
+| `market_data.publish.failed` | WARN | `error` | A message could not be sent to NATS. |
+| `market_data.publish.dropped` | WARN | `dropped` | Live messages were not published: `dropped` in all since the start. Logged when that count reaches 1, 2, 4, 8 and so on. |
+| `market_data.publish.disabled` | ERROR | `error` | Live publishing over NATS is off until a restart. |
+| `market_data.publish.direct_disabled` | ERROR | `error` | The [direct socket](#direct-socket) could not open or stopped. It is off until a restart; NATS is unaffected. |
+| `market_data.publish.serialize_failed` | ERROR | `error` | A live message could not be encoded. |
+| `market_data.envelope.slow_parse` | WARN | `at`, `bytes`, `context`, `feed`, `unreported` | A reader of the live stream used its slow parser. Logged by consumers, not recorders. |
+| `market_data.diagnostic.spool_failed` | ERROR | `error`, `kind`, `venue` | A diagnostic could not be saved. |
+
+Two fields take only these values. Match on them, not on `detail`, whose
+wording can change:
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| `reason` | `checksum_mismatch` | The book does not match the venue's checksum. |
+| `reason` | `crossed` | The best bid is at or above the best ask. |
+| `reason` | `empty_side` | The book has no bids or no asks. |
+| `reason` | `invalid_level` | An update would take a level's size below zero. |
+| `reason` | `missing_sequence` | A message came without its sequence number. |
+| `reason` | `sequence_restarted` | The venue's sequence numbers went backwards. |
+| `reason` | `epoch_changed` | The venue started a new version of the book. |
+| `reason` | `out_of_range` | The price moved past every level the venue had sent. |
+| `reason` | `image_mismatch` | A later snapshot disagrees with the book. |
+| `setting` | `connection` | The websocket URL, book depth, or channels changed. |
+| `setting` | `market_limit` | The new list has more markets than one connection allows. |
+
+- **A field that does not apply is left out.** `connection` appears only where a
+  recorder replaces one of its connections alone, as Coinbase does for
+  `exchange`. Connection events have a `symbol` only on Extended, where each
+  market has its own connections. They have a `category`, such as `spot`,
+  except on Coinbase, Extended, Hyperliquid and Lighter, which do not connect
+  once per category.
+- **Coinbase can start with an outage.** Its `exchange` connection keeps trying
+  if it cannot open at startup. The first failure is logged as
+  `market_data.feed.dropped`, so each outage still starts with one. Every
+  other connection event follows a connection that was open.
+- **Kalshi's gaps have no `symbol`.** It numbers a whole connection, so a gap
+  costs every book on it. They are logged at most once a minute; `unreported`
+  counts the others since the last one. A restart of its numbering, logged as
+  `market_data.book.lost`, has no `symbol` either.
+- **Market and restart events** come from every recorder that
+  [hot-reloads](#config-refresh).
+- **Not every venue logs every event yet.** Connection events come from the
+  recorders that [reconnect in process](#reconnects). Extended replaces
+  its connections after a gap, so it logs `market_data.feed.dropped` instead.
+  Polymarket and the on-chain recorders still log lost books as plain text, as
+  QFEX does lost messages, which may not be book updates.
+- **Giving up is not an event of its own.** After `attempt_limit` reconnects in a
+  row, the recorder exits, and its last line is an `ERROR` that says so.
 
 ## Supervision Checklist
 

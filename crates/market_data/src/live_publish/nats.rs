@@ -61,7 +61,7 @@ impl NatsPublisher {
                 Some(reader)
             }
             Err(error) => {
-                eprintln!("live market-data NATS connect failed: {error}");
+                crate::events::publish_connect_failed(&error);
                 None
             }
         };
@@ -83,7 +83,9 @@ impl NatsPublisher {
                 Some(publisher)
             }
             Err(error) => {
-                eprintln!("live market-data NATS disabled: failed to spawn its thread: {error}");
+                crate::events::publish_disabled(format_args!(
+                    "could not start its thread: {error}"
+                ));
                 None
             }
         }
@@ -97,7 +99,7 @@ impl NatsPublisher {
         let sent = match connection.publish(subject, body) {
             Ok(sent) => sent,
             Err(error) => {
-                eprintln!("live market-data NATS publish failed: {error}");
+                crate::events::publish_failed(&error);
                 connection.disconnect();
                 self.wake_connection_thread();
                 false
@@ -114,7 +116,7 @@ impl NatsPublisher {
         if !sent {
             let dropped = self.dropped_messages.fetch_add(1, Ordering::Relaxed) + 1;
             if dropped == 1 || dropped.is_power_of_two() {
-                eprintln!("dropped {dropped} live market-data NATS messages");
+                crate::events::publish_dropped(dropped);
             }
         }
     }
@@ -380,7 +382,7 @@ fn connection_loop(
                     reader = Some(connected);
                 }
                 Err(error) => {
-                    eprintln!("live market-data NATS connect failed: {error}");
+                    crate::events::publish_connect_failed(&error);
                     thread::sleep(reconnect_delay);
                     reconnect_delay = (reconnect_delay * 2).min(Duration::from_secs(10));
                     if publisher.strong_count() == 0 {
@@ -440,7 +442,7 @@ fn connection_loop(
                     .backlogged
                     .store(!connection.backlog.is_empty(), Ordering::Relaxed),
                 Err(error) => {
-                    eprintln!("live market-data NATS connection failed: {error}");
+                    crate::events::publish_connection_dropped(&error);
                     connection.disconnect();
                     inner.backlogged.store(false, Ordering::Relaxed);
                     break;

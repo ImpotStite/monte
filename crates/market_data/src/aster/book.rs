@@ -5,13 +5,14 @@
 //! chain through `lastUpdateId`.
 
 use crate::binance::book_sync::{BookSync, DepthDiff, DepthSequencing, DiffOutcome};
+use crate::events::{BookLoss, LostReason};
 use crate::level_events::{Level, LevelChange, LevelPayload, TradeExtra};
 use crate::local_book::LocalBook;
 use crate::recorder_common::{
     WsStr, optional_long_value, optional_string_value, parse_non_negative_decimal_f64,
     parse_positive_decimal_f64, timestamp_ms_to_ns,
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, anyhow, ensure};
 use apache_avro::types::Value;
 use monte_core::Side;
 use serde::Deserialize;
@@ -369,10 +370,10 @@ impl Book {
         for mut changes in replay {
             changes.retain(|change| self.in_snapshot_range(change));
             self.levels.apply(&changes);
-            if let Err(err) = self.check_invariants() {
+            if let Err(loss) = self.check_invariants() {
                 self.sync.reset();
                 self.clear_local();
-                return Err(err);
+                return Err(anyhow!(loss.detail));
             }
         }
         Ok(())
@@ -387,11 +388,19 @@ impl Book {
         }
     }
 
-    fn check_invariants(&self) -> Result<()> {
+    fn check_invariants(&self) -> Result<(), BookLoss> {
         let (Some(bid), Some(ask)) = (self.levels.best_bid(), self.levels.best_ask()) else {
-            bail!("empty Aster book side");
+            return Err(BookLoss::other(
+                LostReason::EmptySide,
+                "empty Aster book side",
+            ));
         };
-        ensure!(bid < ask, "crossed or locked Aster book: {bid} / {ask}");
+        if bid >= ask {
+            return Err(BookLoss::other(
+                LostReason::Crossed,
+                format!("crossed or locked Aster book: {bid} / {ask}"),
+            ));
+        }
         Ok(())
     }
 
@@ -504,6 +513,12 @@ impl Book {
                 {
                     return Ok(None);
                 }
+                // Before the first diff, the snapshot needs one that spans it.
+                let expected = self
+                    .sync
+                    .linked()
+                    .then(|| self.sync.last_update_id())
+                    .flatten();
                 let outcome = self.sync.handle_diff(DepthDiff {
                     first_update_id: first,
                     final_update_id: u,
@@ -513,7 +528,14 @@ impl Book {
                 let payload = match outcome {
                     DiffOutcome::Buffered { .. } => return Ok(None),
                     DiffOutcome::Gap { .. } => {
-                        eprintln!("Aster {s} depth gap U={first} u={u} pu={pu}, reseeding");
+                        crate::events::BookGap {
+                            venue: "aster",
+                            symbol: Some(s),
+                            expected,
+                            got: Some(pu),
+                            ..Default::default()
+                        }
+                        .log();
                         let was_seeded = self.seeded;
                         self.clear_local();
                         if was_seeded {
@@ -547,8 +569,8 @@ impl Book {
                                 applied.push(change);
                             }
                         }
-                        if let Err(err) = self.check_invariants() {
-                            eprintln!("Aster {s} invalid book ({err}), reseeding");
+                        if let Err(loss) = self.check_invariants() {
+                            loss.log("aster", None, s, None);
                             if self.seeded {
                                 self.last_invalidation_reason =
                                     Some(InvalidationReason::BookInvariant);

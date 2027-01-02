@@ -381,7 +381,11 @@ impl App {
             || new_config.book_depth != self.book_depth
             || new_config.book_update_frequency_ms != self.book_update_frequency_ms
         {
-            eprintln!("CDC websocket or book parameters changed; restart required to apply");
+            crate::events::restart_required(
+                "cdc",
+                crate::events::RestartSetting::Connection,
+                "websocket URL or book parameters",
+            );
             return Ok(());
         }
         let new_markets: Vec<MarketConfig> = new_config
@@ -410,7 +414,9 @@ impl App {
             added.push(name);
         }
         self.subscribe(ws, &added).await?;
-        eprintln!("hot-added CDC markets: {}", added.join(", "));
+        for name in &added {
+            crate::events::market_added("cdc", None, name);
+        }
         Ok(())
     }
 
@@ -486,14 +492,15 @@ impl App {
                         delta.update_id
                     );
                 }
-                eprintln!(
-                    "CDC {} book sequence gap ({}/{}): expected pu={expected_prev}, \
-                     got pu={got_pu} (u={}); resubscribing",
-                    delta.instrument_name,
-                    market.consecutive_gaps,
-                    MAX_CONSECUTIVE_GAPS,
-                    delta.update_id
-                );
+                crate::events::BookGap {
+                    venue: "cdc",
+                    symbol: Some(&delta.instrument_name),
+                    expected: Some(expected_prev),
+                    got: got_prev,
+                    gaps_in_a_row: Some(market.consecutive_gaps),
+                    ..Default::default()
+                }
+                .log();
                 market.book.invalidate();
                 market.next_image_ns = None;
                 market.last_book_received_ns = None;

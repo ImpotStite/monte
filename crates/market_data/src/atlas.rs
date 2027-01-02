@@ -286,10 +286,6 @@ impl App {
     where
         S: Sink<Message, Error = WsError> + Unpin,
     {
-        eprintln!(
-            "ATLAS {} {market_id} lost frames; resubscribing",
-            stream.name()
-        );
         let id = self.next_id;
         self.next_id += 1;
         let request = json!({"jsonrpc": "2.0", "id": id, "method": "atlas.unsubscribe",
@@ -407,17 +403,34 @@ impl App {
         Ok(())
     }
 
+    /// Forget a subscription that lost frames, and the book it fed. `seqs` are
+    /// the `seq` expected and the one that came, if those showed the loss.
     fn drop_lost(
         &mut self,
         subscription_id: &str,
         market_id: u64,
         stream: Stream,
         received_ns: i64,
+        seqs: Option<(u64, u64)>,
     ) -> Result<(String, u64, Stream)> {
         self.subscriptions.remove(subscription_id);
         let owned = subscription_id.to_owned();
         self.unsubscribed.insert(owned.clone());
         if let Some(market) = self.markets.get_mut(&market_id) {
+            if stream == Stream::Trades {
+                eprintln!("ATLAS trades {market_id} lost frames; resubscribing");
+            } else {
+                crate::events::BookGap {
+                    venue: "atlas",
+                    category: Some(market.config.kind.as_str()),
+                    symbol: Some(&market.config.symbol),
+                    channel: Some(stream.name()),
+                    expected: seqs.map(|(expected, _)| expected as i64),
+                    got: seqs.map(|(_, got)| got as i64),
+                    ..Default::default()
+                }
+                .log();
+            }
             match stream {
                 Stream::OrderBook => {
                     market.book_update_id = None;
@@ -457,6 +470,7 @@ impl App {
                 market_id,
                 stream,
                 received_ns,
+                Some((expected_seq, seq)),
             )?));
         }
         if let Some(subscription) = self.subscriptions.get_mut(subscription_id) {
@@ -506,6 +520,7 @@ impl App {
                 market_id,
                 stream,
                 received_ns,
+                None,
             )?))
         }
     }

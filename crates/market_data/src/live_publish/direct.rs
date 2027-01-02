@@ -461,7 +461,7 @@ impl Server {
             let ready = match self.wait() {
                 Ok(ready) => ready,
                 Err(error) => {
-                    eprintln!("direct market data stopped: {error}");
+                    crate::events::publish_direct_disabled(&error);
                     break;
                 }
             };

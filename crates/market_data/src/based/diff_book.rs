@@ -97,11 +97,14 @@ impl CategoryApp {
             DiffOutcome::Skip => false,
             DiffOutcome::Buffered { request_snapshot } => request_snapshot,
             DiffOutcome::Gap { request_snapshot } => {
-                eprintln!(
-                    "{VENUE} {} {symbol} lost a book diff before U={first_update_id}; \
-                     clearing the book until a snapshot bridges it",
-                    category.as_str()
-                );
+                crate::events::BookGap {
+                    venue: "based",
+                    category: Some(category.as_str()),
+                    symbol: Some(&symbol),
+                    got: Some(first_update_id),
+                    ..Default::default()
+                }
+                .log();
                 diff_book.book.clear();
                 diff_book.next_image_ns = None;
                 diff_book.last_book_received_ns = None;
