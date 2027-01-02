@@ -85,19 +85,19 @@ class SimulationPnlPeriodsTest(unittest.TestCase):
 
     def test_changes_add_up_to_what_a_run_ending_there_makes(self) -> None:
         plain = self._run("plain", 10, None)
-        summary = self._run("periods", 10, 60)
+        summary = self._run("periods", 10, 30)
         periods = summary.pop("pnl_periods")
         self.assertEqual(summary, plain)
         changes = periods["changes"]
-        self.assertEqual((periods["period_s"], len(changes)), (60, 10))
+        self.assertEqual((periods["period_s"], len(changes)), (30, 20))
         self.assertGreater(len(set(changes)), 5)
         self.assertAlmostEqual(sum(changes), plain["pnl"])
         for minutes in (3, 7):
             self.assertAlmostEqual(
-                sum(changes[:minutes]), self._run(f"first_{minutes}", minutes, None)["pnl"]
+                sum(changes[: 2 * minutes]), self._run(f"first_{minutes}", minutes, None)["pnl"]
             )
         self.assertAlmostEqual(periods["std"], statistics.stdev(changes))
-        self.assertAlmostEqual(periods["total_std"], periods["std"] * math.sqrt(10))
+        self.assertAlmostEqual(periods["total_std"], periods["std"] * math.sqrt(20))
         self.assertAlmostEqual(periods["t_stat"], sum(changes) / periods["total_std"])
 
     def test_periods_use_the_mark_after_the_last_packet_of_each_period(self) -> None:
@@ -139,6 +139,8 @@ class SimulationPnlPeriodsTest(unittest.TestCase):
 
     def test_a_batch_gives_each_case_what_it_gives_alone(self) -> None:
         alone = self._run("alone", 10, 60)
+        self.assertGreater(alone["pnl_periods"]["std"], 0)
+        self.assertNotIn("t_stat", alone["pnl_periods"])  # Fewer than 20 periods.
         single = _simulation(self.folder / "single", 10, 60)
         batch = StrategySimulationBatch(
             cases=[

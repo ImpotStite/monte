@@ -246,8 +246,9 @@ print(states)
 - **Order quota:** some venues charge for orders beyond what your trading earns.
   Set [`order_quota`](../reference/config-schema.md#order-quota) to see that cost
   beside `pnl`.
-- **Simplifications:** no gas, simulated orders never match each other, and
-  only GTC (Good-Til-Canceled) limit and IOC (Immediate-or-Cancel) orders.
+- **Simplifications:** gas only where `gas` lists the instrument, simulated
+  orders never match each other, and only GTC (Good-Til-Canceled) limit and IOC
+  (Immediate-or-Cancel) orders.
 
 The full rules: [Execution And Simulator Semantics](../concepts/execution-and-simulator-semantics.md)
 and the [Simulator Fill Model](../concepts/simulator-fill-model/README.md).
@@ -440,8 +441,8 @@ print(sum(periods["changes"]), periods["total_std"], periods.get("t_stat"))
   `abs(t_stat)` is below about 2, the PnL is hard to distinguish from zero.
   A large negative value is evidence of a loss. If you tried many settings, the
   best one needs a higher `t_stat` because of selection bias. The summary omits
-  `t_stat` when every period changed by the same amount, as in a run with no
-  starting inventory and no fills.
+  `t_stat` for fewer than 20 periods, too few to judge by, and when every period
+  changed by the same amount, as in a run with no starting inventory and no fills.
 - **Choose a period longer than most positions last,** and a run with at least 20
   to 30 of them. The formula assumes that one period says nothing about the next.
 - **To compare two strategies,** run them in one batch and look at the difference

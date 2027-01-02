@@ -10,6 +10,10 @@ use std::collections::BTreeMap;
 /// The most periods a run may have.
 const MAX_PERIODS: u64 = 100_000;
 
+/// The fewest periods that `t_stat` is reported for. With fewer, the standard
+/// deviation is itself too uncertain to divide by.
+const MIN_T_STAT_PERIODS: usize = 20;
+
 /// Follows one case's PnL to the end of each period.
 #[derive(Clone, Debug)]
 pub(crate) struct PnlPeriods {
@@ -101,7 +105,8 @@ pub(crate) struct PnlPeriodsSummary {
     pub(crate) std: f64,
     /// The same for the sum of all of them, if they are independent.
     pub(crate) total_std: f64,
-    /// The sum of the changes over `total_std`. `None` if they never vary.
+    /// The sum of the changes over `total_std`. `None` if they never vary, or
+    /// for fewer than `MIN_T_STAT_PERIODS` of them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) t_stat: Option<f64>,
     /// The PnL change in each whole period, in order.
@@ -120,7 +125,8 @@ impl PnlPeriodsSummary {
             period_s,
             std,
             total_std,
-            t_stat: (total_std > 0.0).then(|| total / total_std),
+            t_stat: (total_std > 0.0 && changes.len() >= MIN_T_STAT_PERIODS)
+                .then(|| total / total_std),
             changes,
         }
     }
@@ -154,17 +160,27 @@ mod tests {
         periods.record(5 * S, 1.0);
         periods.record(30 * S, 2.0);
         assert_eq!(periods.finish(4.0).changes, [1.0, 0.0, 3.0]);
-        let quiet = PnlPeriods::new(10, 0, 30 * S).unwrap().finish(0.0);
+        let quiet = PnlPeriods::new(10, 0, 300 * S).unwrap().finish(0.0);
         assert_eq!((quiet.total_std, quiet.t_stat), (0.0, None));
     }
 
     #[test]
     fn the_t_stat_is_the_total_over_its_standard_deviation() {
-        let summary = PnlPeriodsSummary::new(60, vec![1.0, 3.0, 1.0, 3.0]);
-        let std = (4.0f64 / 3.0).sqrt();
+        let summary = PnlPeriodsSummary::new(60, [1.0, 3.0].repeat(10));
+        let std = (20.0f64 / 19.0).sqrt();
+        let total_std = std * 20.0f64.sqrt();
         assert!((summary.std - std).abs() < 1e-12);
-        assert!((summary.total_std - 2.0 * std).abs() < 1e-12);
-        assert!((summary.t_stat.unwrap() - 4.0 / std).abs() < 1e-12);
+        assert!((summary.total_std - total_std).abs() < 1e-12);
+        assert!((summary.t_stat.unwrap() - 40.0 / total_std).abs() < 1e-12);
+    }
+
+    #[test]
+    fn too_few_periods_have_no_t_stat() {
+        let mut changes = [1.0, 3.0].repeat(10);
+        changes.pop();
+        let summary = PnlPeriodsSummary::new(60, changes);
+        assert_eq!((summary.changes.len(), summary.t_stat), (19, None));
+        assert!(summary.std > 0.0 && summary.total_std > 0.0);
     }
 
     #[test]

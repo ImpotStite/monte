@@ -683,7 +683,7 @@ has:
 | `pnl` | Profit or loss, with any open position valued at its ending mark. |
 | `closed_usd` | `pnl` without the value of open positions: the net cash from trading. |
 | `max_drawdown` | The largest drawdown during the run. |
-| `pnl_periods` | Only with `pnl_period_s`. The PnL `changes` in each whole period, in order, their standard deviation `std`, the PnL volatility over all of them `total_std`, and `t_stat`, their sum over `total_std`. |
+| `pnl_periods` | Only with `pnl_period_s`. The PnL `changes` in each whole period, in order, their standard deviation `std`, the PnL volatility over all of them `total_std`, and `t_stat`, their sum over `total_std` (omitted for fewer than 20 periods, or if they never vary). |
 | `ignore_drawdown_limits` | `true` when the run turned the drawdown limits off; otherwise left out. |
 | `num_actions` | Requests sent, over all instruments. A modify counts once. |
 | `funding_quote`, `yield_quote` | Only with `include_funding` or `include_yield`. |
