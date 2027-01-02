@@ -1,8 +1,5 @@
 use super::{LevelKey, OrderBookExchangeSimulator};
-use crate::{
-    orders::{SimulatedCancelRequest, SimulatedExchangeOrder, SimulatedReplaceRequest},
-    util::ensure_instrument,
-};
+use crate::orders::{SimulatedCancelRequest, SimulatedExchangeOrder, SimulatedReplaceRequest};
 use monte_core::{OrderId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::{
     CancelOrderRequest, ExecutionError, ExecutionVenue, Gateway, GenericCancel, GenericOrder,
@@ -81,7 +78,7 @@ impl Gateway for OrderBookExchangeSimulator {
 
 impl ExecutionVenue for OrderBookExchangeSimulator {
     fn submit(&mut self, request: SubmitOrderRequest) -> Result<(), ExecutionError> {
-        ensure_instrument(&self.instrument, &request.instrument)?;
+        self.claim_order(&request.instrument, &request.internal_order_id)?;
         request.validate_post_only()?;
         match (request.order_type, request.time_in_force) {
             (OrderType::Limit, TimeInForce::Gtc) => {
@@ -105,13 +102,15 @@ impl ExecutionVenue for OrderBookExchangeSimulator {
     }
 
     fn cancel(&mut self, request: CancelOrderRequest) -> Result<(), ExecutionError> {
-        ensure_instrument(&self.instrument, &request.instrument)?;
+        self.claim_order(&request.instrument, &request.internal_order_id)?;
         self.cancel_generic(request.timestamp, GenericCancel::from(&request))?;
         Ok(())
     }
 
     fn replace(&mut self, request: ReplaceOrderRequest) -> Result<(), ExecutionError> {
-        ensure_instrument(&self.instrument, &request.submit.instrument)?;
+        let instrument = &request.submit.instrument;
+        self.claim_order(instrument, &request.cancel.internal_order_id)?;
+        self.claim_order(instrument, &request.submit.internal_order_id)?;
         if (request.submit.order_type, request.submit.time_in_force)
             != (OrderType::Limit, TimeInForce::Gtc)
         {

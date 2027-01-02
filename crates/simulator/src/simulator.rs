@@ -7,12 +7,13 @@ mod pendle_amm;
 mod pendle_fee;
 mod pendle_lob;
 pub(crate) use pendle_lob::PendleRest;
+mod traded;
 mod traits;
 
 use crate::{
     config::OrderBookExchangeSimulatorConfig,
-    filled_orders::FilledOrders,
     latency_trace::{LatencyLeg, LatencyTrace},
+    order_set::OrderSet,
     orders::{
         SimulatedCancelRequest, SimulatedExchangeOrder, SimulatedOrder, SimulatedReplaceRequest,
     },
@@ -194,7 +195,10 @@ enum CrossedRealLiquidity {
 }
 
 pub struct OrderBookExchangeSimulator {
+    /// The book orders match against, and the market data that builds it.
     instrument: InstrumentId,
+    /// The instruments orders are sent on, unless that is only `instrument`.
+    traded: Option<traded::TradedInstruments>,
     config: OrderBookExchangeSimulatorConfig,
     /// Recorded latency, in place of the config's for the legs it samples.
     latency_trace: Option<Arc<LatencyTrace>>,
@@ -233,7 +237,7 @@ pub struct OrderBookExchangeSimulator {
     live_orders: BTreeMap<InternalOrderId, SimulatedOrder>,
     /// Our orders that have fully filled, so a later cancel of one is refused
     /// as already filled, not as unknown.
-    filled_orders: FilledOrders,
+    filled_orders: OrderSet,
     real_queues: BTreeMap<LevelKey, VecDeque<OrderId>>,
     real_order_locations: BTreeMap<OrderId, LevelKey>,
     real_orders: BTreeMap<OrderId, RealOrderState>,
@@ -245,7 +249,8 @@ pub struct OrderBookExchangeSimulator {
     activity: Option<activity::ActivityLog>,
     submitted_order_count: usize,
     fill_count: usize,
-    book_cross_fills: BookCrossFills,
+    /// By the instrument the order was sent on.
+    book_cross_fills: BTreeMap<InstrumentId, BookCrossFills>,
     order_log: Vec<SimulatedOrderLogRecord>,
     fill_log: Vec<SimulatedFillLogRecord>,
     /// Samples our orders for Pendle's maker rewards, when asked to.
@@ -305,6 +310,7 @@ impl OrderBookExchangeSimulator {
             pendle_lob: pendle_lob::PendleLobState::default(),
             pendle_amm: pendle_amm::PendleAmmState::default(),
             instrument,
+            traded: None,
             config,
             latency_trace: None,
             next_request_sequence: 1,
@@ -316,7 +322,7 @@ impl OrderBookExchangeSimulator {
             pending_replaces: Vec::new(),
             pending_order_events: Vec::new(),
             live_orders: BTreeMap::new(),
-            filled_orders: FilledOrders::default(),
+            filled_orders: OrderSet::default(),
             real_queues: BTreeMap::new(),
             real_order_locations: BTreeMap::new(),
             real_orders: BTreeMap::new(),
@@ -327,7 +333,7 @@ impl OrderBookExchangeSimulator {
             activity: None,
             submitted_order_count: 0,
             fill_count: 0,
-            book_cross_fills: BookCrossFills::default(),
+            book_cross_fills: BTreeMap::new(),
             order_log: Vec::new(),
             fill_log: Vec::new(),
             reward_meter: None,
@@ -410,16 +416,11 @@ impl OrderBookExchangeSimulator {
     /// our orders (see `fill_level_crosses`), or `None` on a venue without
     /// price levels to cross them.
     pub fn book_cross_fills(&self) -> Option<BookCrossFills> {
-        matches!(self.queue_model, QueueModel::Levels(_)).then(|| {
-            let mut fills = self.book_cross_fills;
-            for queued in self.undelivered_events().filter(|queued| queued.book_cross) {
-                if let OrderEvent::Filled { quantity, .. } = &queued.event {
-                    fills.count -= 1;
-                    fills.quantity -= quantity;
-                }
-            }
-            fills
-        })
+        self.book_cross_fills_on(&self.instrument)
+    }
+
+    fn counts_book_cross_fills(&self) -> bool {
+        matches!(self.queue_model, QueueModel::Levels(_))
     }
 
     pub fn submit_generic(
@@ -525,7 +526,11 @@ impl OrderBookExchangeSimulator {
             immediate_or_cancel,
             post_only,
         });
-        self.record_request(visible_timestamp, VenueActivityKind::Order);
+        self.record_request(
+            &exchange_order.local_order_id,
+            visible_timestamp,
+            VenueActivityKind::Order,
+        );
         Ok(exchange_order)
     }
 
@@ -596,7 +601,11 @@ impl OrderBookExchangeSimulator {
                 None,
             );
         }
-        self.record_request(visible_timestamp, VenueActivityKind::Cancel);
+        self.record_request(
+            &request.local_order_id,
+            visible_timestamp,
+            VenueActivityKind::Cancel,
+        );
         Ok(request)
     }
 
@@ -689,13 +698,18 @@ impl OrderBookExchangeSimulator {
         } else {
             self.reject_replace_with_gone_parent(timestamp, &replace, None);
         }
-        self.record_request(visible_timestamp, VenueActivityKind::Order);
+        self.record_request(
+            &request.local_order_id,
+            visible_timestamp,
+            VenueActivityKind::Order,
+        );
         Ok(request)
     }
 
-    /// Apply executed fills still awaiting delivery to the strategy's position.
-    /// On receive time the simulator may already have seen future packets.
-    pub(crate) fn venue_position(&self, observed: f64) -> f64 {
+    /// Apply `instrument`'s executed fills still awaiting delivery to the
+    /// strategy's position in it. On receive time the simulator may already
+    /// have seen future packets.
+    pub(crate) fn venue_position(&self, instrument: &InstrumentId, observed: f64) -> f64 {
         if self.config.clock() != crate::SimulatorClock::Venue {
             return observed;
         }
@@ -703,15 +717,14 @@ impl OrderBookExchangeSimulator {
             .iter()
             .fold(observed, |position, queued| match &queued.event {
                 OrderEvent::Filled {
-                    side: Side::Buy,
+                    internal_order_id,
+                    side,
                     quantity,
                     ..
-                } => position + quantity,
-                OrderEvent::Filled {
-                    side: Side::Sell,
-                    quantity,
-                    ..
-                } => position - quantity,
+                } if self.instrument_of(internal_order_id) == instrument => match side {
+                    Side::Buy => position + quantity,
+                    Side::Sell => position - quantity,
+                },
                 _ => position,
             })
     }
@@ -1763,8 +1776,10 @@ impl OrderBookExchangeSimulator {
         let fee_quote = self.fill_fee_quote(liquidity, side, price, fill_quantity, timestamp);
         self.fill_count += 1;
         if book_cross {
-            self.book_cross_fills.count += 1;
-            self.book_cross_fills.quantity += fill_quantity;
+            let instrument = self.instrument_of(local_order_id).clone();
+            let fills = self.book_cross_fills.entry(instrument).or_default();
+            fills.count += 1;
+            fills.quantity += fill_quantity;
         }
         if self.retain_logs {
             self.order_log.push(SimulatedOrderLogRecord::filled(

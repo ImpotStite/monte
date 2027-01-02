@@ -1,22 +1,23 @@
 use monte_core::InternalOrderId;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Our orders that have fully filled, for the whole run.
+/// A set of one strategy's orders, such as those that fully filled, kept for
+/// the whole run.
 ///
-/// A batch can fill millions of orders, so each is one bit at its number. The
+/// A batch can send millions of orders, so each is one bit at its number. The
 /// order manager numbers a strategy's orders from 1 without gaps, whatever
 /// their Actor or side, and a simulator serves one strategy, so a number
-/// names one order. Only the numbers near a filled order take space: any
-/// number of orders can end unfilled between two that fill.
+/// names one order. Only the numbers near an order in the set take space: any
+/// number of others can come between two that are in it.
 #[derive(Debug, Default)]
-pub(crate) struct FilledOrders {
+pub(crate) struct OrderSet {
     /// 64 orders to an entry, keyed by their number divided by 64.
     by_nonce: BTreeMap<u64, u64>,
     /// Orders whose ID holds no number.
     other: BTreeSet<InternalOrderId>,
 }
 
-impl FilledOrders {
+impl OrderSet {
     pub(crate) fn insert(&mut self, order: &InternalOrderId) {
         if let Some((word, bit)) = word_and_bit(order) {
             *self.by_nonce.entry(word).or_default() |= bit;
@@ -51,7 +52,7 @@ mod tests {
             "s|a|buy|18446744073709551615",
             "external",
         ];
-        let mut filled = FilledOrders::default();
+        let mut filled = OrderSet::default();
         for order in orders {
             filled.insert(&id(order));
         }
@@ -68,7 +69,7 @@ mod tests {
     #[test]
     fn stays_compact_after_a_long_gap() {
         let id = |nonce: u64| InternalOrderId::from(format!("s|a|buy|{nonce}"));
-        let mut filled = FilledOrders::default();
+        let mut filled = OrderSet::default();
         for nonce in (65_600..65_728).chain(10_000_000..10_000_064) {
             filled.insert(&id(nonce));
         }

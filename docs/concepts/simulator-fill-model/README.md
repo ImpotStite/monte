@@ -207,8 +207,10 @@ Simulator rejection reason IDs:
 
 ## Current Assumptions
 
-- **One executable instrument per simulator.** Strategy simulation wraps one
-  per instrument in `MultiInstrumentOrderBookExchangeSimulator`.
+- **One [execution book](../../glossary.md#venues-and-instruments) per
+  simulator.** Strategy simulation wraps one per book in
+  `MultiInstrumentOrderBookExchangeSimulator`. Today each instrument has its own
+  book, so that is one per instrument.
 - **GTC limit and IOC orders only.** Other order shapes, and modifies to
   anything but a GTC limit order, return an `ExecutionError`.
 - **Fees, and gas only where `gas` lists the instrument.** A passive fill

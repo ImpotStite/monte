@@ -3,7 +3,7 @@ use crate::{
     RewardRanges, RewardSample, SimulatedFillLogRecord, SimulatedOrderLogRecord, SimulatorClock,
     SimulatorTimeline, supports_venue_time,
 };
-use monte_core::{InstrumentId, Timestamp};
+use monte_core::{InstrumentId, Timestamp, execution_book};
 use monte_engine::{MarketDataPacket, SourceExchange};
 use monte_execution::{
     BatchSendError, CancelOrderRequest, ExecutionError, ExecutionVenue, OrderEvent, OrderRequest,
@@ -23,7 +23,10 @@ pub struct SimulatedGas {
 }
 
 pub struct MultiInstrumentOrderBookExchangeSimulator {
+    /// By the book each one matches orders against.
     simulators: BTreeMap<InstrumentId, OrderBookExchangeSimulator>,
+    /// The book each traded instrument executes against.
+    books: BTreeMap<InstrumentId, InstrumentId>,
     gas_limits: BTreeMap<InstrumentId, GasLimits>,
     gas: BTreeMap<InstrumentId, SimulatedGas>,
 }
@@ -32,7 +35,17 @@ impl MultiInstrumentOrderBookExchangeSimulator {
     pub fn new(
         configs: impl IntoIterator<Item = (InstrumentId, OrderBookExchangeSimulatorConfig)>,
     ) -> Result<Self, ExecutionError> {
-        let mut simulators = BTreeMap::new();
+        Self::with_books(configs, execution_book)
+    }
+
+    /// One simulator per book that `book_of` names, so instruments with the
+    /// same book share its liquidity. They must have the same config.
+    fn with_books(
+        configs: impl IntoIterator<Item = (InstrumentId, OrderBookExchangeSimulatorConfig)>,
+        book_of: impl Fn(&InstrumentId) -> InstrumentId,
+    ) -> Result<Self, ExecutionError> {
+        let mut books = BTreeMap::new();
+        let mut by_book = BTreeMap::<_, (OrderBookExchangeSimulatorConfig, Vec<_>)>::new();
         for (instrument, config) in configs {
             config.validate().map_err(|error| {
                 ExecutionError::new(format!(
@@ -52,25 +65,38 @@ impl MultiInstrumentOrderBookExchangeSimulator {
                      is only supported on Lighter"
                 )));
             }
-            if simulators
-                .insert(
-                    instrument.clone(),
-                    OrderBookExchangeSimulator::new(instrument.clone(), config),
-                )
-                .is_some()
-            {
+            let book = book_of(&instrument);
+            if books.insert(instrument.clone(), book.clone()).is_some() {
                 return Err(ExecutionError::new(format!(
                     "duplicate simulator instrument {instrument}"
                 )));
             }
+            let (shared, instruments) = by_book.entry(book).or_insert_with(|| (config, Vec::new()));
+            if *shared != config {
+                return Err(ExecutionError::new(format!(
+                    "{instrument} and {} execute against the same book, so they need the same \
+                     simulator config",
+                    instruments[0]
+                )));
+            }
+            instruments.push(instrument);
         }
-        if simulators.is_empty() {
+        if books.is_empty() {
             return Err(ExecutionError::new(
                 "multi-instrument simulator requires at least one instrument",
             ));
         }
+        let simulators = by_book
+            .into_iter()
+            .map(|(book, (config, instruments))| {
+                let simulator =
+                    OrderBookExchangeSimulator::for_book(book.clone(), instruments, config);
+                (book, simulator)
+            })
+            .collect();
         Ok(Self {
             simulators,
+            books,
             gas_limits: BTreeMap::new(),
             gas: BTreeMap::new(),
         })
@@ -83,7 +109,7 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         instrument: &InstrumentId,
         trace: Arc<LatencyTrace>,
     ) -> Result<Self, ExecutionError> {
-        let simulator = self.simulator_for_mut(instrument)?;
+        let simulator = self.sole_simulator_for_mut(instrument, "recorded latency")?;
         if simulator.config().clock() != SimulatorClock::Venue {
             return Err(ExecutionError::new(format!(
                 "recorded latency for instrument {instrument} requires venue time"
@@ -117,14 +143,14 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         instrument: &InstrumentId,
         ranges: Arc<[RewardRanges]>,
     ) -> Result<Self, ExecutionError> {
-        self.simulator_for_mut(instrument)?.meter_rewards(ranges);
+        self.sole_simulator_for_mut(instrument, "maker rewards")?
+            .meter_rewards(ranges);
         Ok(self)
     }
 
     /// `instrument`'s orders at each reward range reached so far.
     pub fn reward_samples(&self, instrument: &InstrumentId) -> &[RewardSample] {
-        self.simulators
-            .get(instrument)
+        self.simulator_for(instrument)
             .map_or(&[], OrderBookExchangeSimulator::reward_samples)
     }
 
@@ -173,9 +199,12 @@ impl MultiInstrumentOrderBookExchangeSimulator {
     /// What each instrument's requests and fills were at the venue so far, in
     /// the order the strategy sent and received them.
     pub fn activity(&self) -> impl Iterator<Item = (&InstrumentId, &[crate::VenueActivity])> {
-        self.simulators
-            .iter()
-            .map(|(instrument, simulator)| (instrument, simulator.activity()))
+        self.simulators.values().flat_map(|simulator| {
+            simulator
+                .traded_instruments()
+                .into_iter()
+                .map(|instrument| (instrument, simulator.activity(instrument)))
+        })
     }
 
     /// First activation or response delivery across instruments on a common clock.
@@ -356,9 +385,8 @@ impl MultiInstrumentOrderBookExchangeSimulator {
 
     /// `instrument`'s [`OrderBookExchangeSimulator::book_cross_fills`].
     pub fn book_cross_fills(&self, instrument: &InstrumentId) -> Option<BookCrossFills> {
-        self.simulators
-            .get(instrument)
-            .and_then(OrderBookExchangeSimulator::book_cross_fills)
+        self.simulator_for(instrument)?
+            .book_cross_fills_on(instrument)
     }
 
     /// Check only emitted events. Scheduled actions become visible when
@@ -373,9 +401,8 @@ impl MultiInstrumentOrderBookExchangeSimulator {
     /// Position after matching through the last advance, before delivery latency.
     pub fn venue_position(&self, instrument: &InstrumentId, observed: f64) -> f64 {
         // Static inventory has no order simulator or pending fills.
-        self.simulators
-            .get(instrument)
-            .map_or(observed, |sim| sim.venue_position(observed))
+        self.simulator_for(instrument)
+            .map_or(observed, |sim| sim.venue_position(instrument, observed))
     }
 
     pub fn poll_until(&mut self, timestamp: Timestamp) -> Vec<OrderEvent> {
@@ -392,11 +419,35 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         &mut self,
         instrument: &InstrumentId,
     ) -> Result<&mut OrderBookExchangeSimulator, ExecutionError> {
-        self.simulators.get_mut(instrument).ok_or_else(|| {
-            ExecutionError::new(format!(
-                "no simulator configured for instrument {instrument}"
-            ))
-        })
+        self.books
+            .get(instrument)
+            .and_then(|book| self.simulators.get_mut(book))
+            .ok_or_else(|| {
+                ExecutionError::new(format!(
+                    "no simulator configured for instrument {instrument}"
+                ))
+            })
+    }
+
+    fn simulator_for(&self, instrument: &InstrumentId) -> Option<&OrderBookExchangeSimulator> {
+        self.simulators.get(self.books.get(instrument)?)
+    }
+
+    /// `instrument`'s simulator, for a `setting` that would apply to every
+    /// instrument on its book. Refused if there are others.
+    fn sole_simulator_for_mut(
+        &mut self,
+        instrument: &InstrumentId,
+        setting: &str,
+    ) -> Result<&mut OrderBookExchangeSimulator, ExecutionError> {
+        let simulator = self.simulator_for_mut(instrument)?;
+        if simulator.traded_instruments().len() > 1 {
+            return Err(ExecutionError::new(format!(
+                "{setting} for instrument {instrument} is not supported while other instruments \
+                 execute against its book"
+            )));
+        }
+        Ok(simulator)
     }
 }
 
@@ -653,5 +704,225 @@ mod tests {
             })
             .collect();
         assert_eq!(fills, [(1, 1), (0, 0), (1, 1)]);
+    }
+
+    const PT: &str = "BYBIT.PTUSDT";
+    const YT: &str = "BYBIT.YTUSDT";
+    const BOOK: &str = "BYBIT.MARKET";
+
+    fn on_book(
+        instruments: &[&str],
+        config: OrderBookExchangeSimulatorConfig,
+    ) -> MultiInstrumentOrderBookExchangeSimulator {
+        let configs = instruments
+            .iter()
+            .map(|id| (InstrumentId::from(*id), config));
+        MultiInstrumentOrderBookExchangeSimulator::with_books(configs, |_| BOOK.into())
+            .unwrap()
+            .with_activity()
+    }
+
+    fn image(at: Timestamp, book: &str, bid: f64, ask: f64, size: f64) -> MarketDataPacket {
+        MarketDataPacket::new(vec![MarketDataUpdate::book_snapshot(BookSnapshot::new(
+            at,
+            InstrumentId::from(book),
+            vec![FeedBookLevel::aggregate(bid, size)],
+            vec![FeedBookLevel::aggregate(ask, size)],
+        ))])
+    }
+
+    fn sell_print(at: Timestamp, book: &str, price: f64, size: f64) -> MarketDataPacket {
+        MarketDataPacket::new(vec![MarketDataUpdate::trade_update(
+            InstrumentId::from(book),
+            TradeUpdate::new(at, Side::Sell, price, size),
+        )])
+    }
+
+    fn buy(at: Timestamp, id: &str, instrument: &str, price: f64, size: f64) -> SubmitOrderRequest {
+        SubmitOrderRequest {
+            timestamp: at,
+            internal_order_id: id.into(),
+            actor_id: ActorId::from("Actor:test"),
+            instrument: instrument.into(),
+            side: Side::Buy,
+            order_type: OrderType::Limit,
+            time_in_force: TimeInForce::Gtc,
+            price,
+            quantity: size,
+            post_only: true,
+            reference_price: None,
+        }
+    }
+
+    fn take(
+        at: Timestamp,
+        id: &str,
+        instrument: &str,
+        price: f64,
+        size: f64,
+    ) -> SubmitOrderRequest {
+        SubmitOrderRequest {
+            order_type: OrderType::Ioc,
+            time_in_force: TimeInForce::Ioc,
+            post_only: false,
+            ..buy(at, id, instrument, price, size)
+        }
+    }
+
+    fn cancel(at: Timestamp, id: &str, instrument: &str) -> CancelOrderRequest {
+        CancelOrderRequest {
+            timestamp: at,
+            internal_order_id: id.into(),
+            venue_order_id: None,
+            actor_id: ActorId::from("Actor:test"),
+            instrument: instrument.into(),
+            side: Side::Buy,
+        }
+    }
+
+    /// The quantity each order filled.
+    fn filled(events: &[OrderEvent]) -> BTreeMap<String, f64> {
+        let mut filled = BTreeMap::new();
+        for event in events {
+            if let OrderEvent::Filled {
+                internal_order_id,
+                quantity,
+                ..
+            } = event
+            {
+                *filled.entry(internal_order_id.to_string()).or_default() += quantity;
+            }
+        }
+        filled
+    }
+
+    #[test]
+    fn instruments_on_one_book_take_its_depth_once() {
+        let mut sim = on_book(&[PT, YT], OrderBookExchangeSimulatorConfig::new(0, 0));
+        sim.on_market_data_packet(&image(10, BOOK, 99.0, 100.0, 50.0));
+        sim.submit(take(20, "pt", PT, 100.0, 30.0)).unwrap();
+        sim.submit(take(20, "yt", YT, 100.0, 30.0)).unwrap();
+        sim.advance_to(30);
+        let expected = [("pt".to_owned(), 30.0), ("yt".to_owned(), 20.0)];
+        assert_eq!(filled(&sim.poll()), BTreeMap::from(expected));
+    }
+
+    #[test]
+    fn instruments_on_one_book_share_its_queue_and_keep_their_own_results() {
+        let config = OrderBookExchangeSimulatorConfig::new(0, 0);
+        let mut sim = on_book(&[PT, YT], config);
+        sim.on_market_data_packet(&image(10, BOOK, 99.0, 101.0, 50.0));
+        sim.submit(buy(20, "pt", PT, 100.0, 10.0)).unwrap();
+        sim.submit(buy(21, "yt", YT, 100.0, 10.0)).unwrap();
+        // One print of 15 reaches the older order first.
+        sim.on_market_data_packet(&sell_print(30, BOOK, 100.0, 15.0));
+        let expected = [("pt".to_owned(), 10.0), ("yt".to_owned(), 5.0)];
+        assert_eq!(filled(&sim.poll()), BTreeMap::from(expected));
+        // The book then crosses what is left.
+        sim.on_market_data_packet(&image(40, BOOK, 98.0, 99.5, 50.0));
+        sim.poll();
+
+        let crossed = |id: &str| sim.book_cross_fills(&id.into()).unwrap();
+        assert_eq!(crossed(PT), BookCrossFills::default());
+        assert_eq!((crossed(YT).count, crossed(YT).quantity), (1, 5.0));
+        let activity: Vec<_> = sim
+            .activity()
+            .map(|(id, log)| (id.to_string(), log.iter().map(|a| a.sequence).collect()))
+            .collect();
+        // Requests 0 and 1, then the three fills.
+        let expected: [(String, Vec<u64>); 2] =
+            [(PT.to_owned(), vec![0, 2]), (YT.to_owned(), vec![1, 3, 4])];
+        assert_eq!(activity, expected);
+    }
+
+    #[test]
+    fn an_undelivered_fill_moves_only_its_own_instruments_position() {
+        let config = OrderBookExchangeSimulatorConfig::with_latency_model(
+            crate::LatencyModel::ConstantVenue {
+                request: crate::RequestLatency {
+                    alo_submit_ms: 0,
+                    non_alo_submit_ms: 0,
+                    cancel_ms: 0,
+                },
+                response_ms: 1,
+            },
+        );
+        let mut sim = on_book(&[PT, YT], config);
+        sim.on_market_data_packet(&image(10, BOOK, 99.0, 100.0, 50.0));
+        sim.submit(take(20, "yt", YT, 100.0, 30.0)).unwrap();
+        sim.advance_to(30);
+        assert_eq!(sim.venue_position(&PT.into(), 1.0), 1.0);
+        assert_eq!(sim.venue_position(&YT.into(), 1.0), 31.0);
+    }
+
+    #[test]
+    fn a_lone_instrument_fills_the_same_on_a_book_with_another_name() {
+        let config = OrderBookExchangeSimulatorConfig::new(5, 5);
+        let run = |mut sim: MultiInstrumentOrderBookExchangeSimulator, book: &str| {
+            let mut events = Vec::new();
+            sim.on_market_data_packet(&image(10, book, 99.0, 101.0, 50.0));
+            sim.submit(buy(20, "a", PT, 99.0, 10.0)).unwrap();
+            sim.submit(take(20, "b", PT, 101.0, 60.0)).unwrap();
+            for packet in [
+                image(10_000_000, book, 99.0, 101.0, 20.0),
+                sell_print(20_000_000, book, 99.0, 25.0),
+            ] {
+                sim.on_market_data_packet(&packet);
+                events.extend(sim.poll());
+            }
+            sim.cancel(cancel(30_000_000, "a", PT)).unwrap();
+            sim.on_market_data_packet(&image(40_000_000, book, 98.0, 98.5, 20.0));
+            events.extend(sim.poll());
+            let activity: Vec<_> = sim
+                .activity()
+                .map(|(id, log)| (id.clone(), log.to_vec()))
+                .collect();
+            (events, activity, sim.book_cross_fills(&PT.into()))
+        };
+        let own = MultiInstrumentOrderBookExchangeSimulator::new([(PT.into(), config)])
+            .unwrap()
+            .with_activity();
+        let (own, linked) = (run(own, PT), run(on_book(&[PT], config), BOOK));
+        assert!(!filled(&own.0).is_empty());
+        assert_eq!(own, linked);
+    }
+
+    #[test]
+    fn requests_must_name_an_orders_own_instrument() {
+        let mut sim = on_book(&[PT, YT], OrderBookExchangeSimulatorConfig::new(0, 0));
+        sim.submit(buy(20, "a", PT, 99.0, 10.0)).unwrap();
+        let error = sim.cancel(cancel(30, "a", YT)).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("was sent on {PT}, not {YT}")),
+            "{error}"
+        );
+        let replace = ReplaceOrderRequest {
+            cancel: cancel(30, "a", YT),
+            submit: buy(30, "b", YT, 98.0, 10.0),
+        };
+        assert!(sim.replace(replace).is_err());
+        sim.cancel(cancel(30, "a", PT)).unwrap();
+        // The book itself is market data, not something to trade.
+        assert!(sim.submit(buy(40, "c", BOOK, 99.0, 10.0)).is_err());
+    }
+
+    #[test]
+    fn settings_for_a_whole_book_are_refused_when_instruments_share_it() {
+        let config = OrderBookExchangeSimulatorConfig::new(0, 0);
+        let rewards = on_book(&[PT, YT], config).with_reward_ranges(&PT.into(), Arc::from([]));
+        assert!(rewards.is_err());
+        assert!(
+            on_book(&[PT], config)
+                .with_reward_ranges(&PT.into(), Arc::from([]))
+                .is_ok()
+        );
+
+        let slower = OrderBookExchangeSimulatorConfig::new(1, 0);
+        let mixed = MultiInstrumentOrderBookExchangeSimulator::with_books(
+            [(PT.into(), config), (YT.into(), slower)],
+            |_| BOOK.into(),
+        );
+        let error = mixed.err().unwrap().to_string();
+        assert!(error.contains("execute against the same book"), "{error}");
     }
 }

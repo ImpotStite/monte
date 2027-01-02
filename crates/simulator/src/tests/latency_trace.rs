@@ -222,7 +222,7 @@ fn activity_has_when_requests_and_fills_reach_the_venue() {
     simulator
         .cancel_generic(120 * MS, GenericCancel::new("next", None))
         .unwrap();
-    let activity: Vec<_> = (simulator.activity().iter())
+    let activity: Vec<_> = (simulator.activity(simulator.instrument()).iter())
         .map(|activity| (activity.at / MS, activity.kind))
         .collect();
     assert_eq!(
