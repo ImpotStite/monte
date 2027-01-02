@@ -18,6 +18,7 @@ mod order_instruments;
 mod order_quota;
 mod output;
 mod pnl_periods;
+mod pnl_warnings;
 mod profile;
 mod records;
 mod run;
@@ -74,7 +75,9 @@ fn run_cli_inner(
     );
     let validation = registry.validation_registry();
     let spec = SimulationSpec::from_path_with_registry(&args.config_path, &validation)?;
+    let include_yield = spec.include_yield;
     let summary = run_simulation(spec, args.profile, registry)?;
+    pnl_warnings::warn(include_yield, &summary);
     println!("{}", serde_json::to_string(&summary)?);
     Ok(())
 }

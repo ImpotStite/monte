@@ -18,6 +18,7 @@ use super::{
     },
     order_quota::{case_order_quota, total_quota_cost},
     output::SimulationPostTradeSink,
+    pnl_warnings::one_sided_marks,
     spec::{SimulationSpec, SimulationStrategyCaseSpec},
     summary::{
         SimulationRunSummary, SimulationSummary, final_pnl_marks, final_pnl_marks_from_snapshots,
@@ -300,6 +301,9 @@ fn run_single_simulation(
     summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
     summary.silent_feeds = handler.feed_silence.stats(|_| true);
     summary.missing_books = missing_books(&handler.runner.engine);
+    let engine = &handler.runner.engine;
+    let marks = (engine.market_data).signal_snapshots_for(engine.pnl_mark_signals.values());
+    summary.one_sided_marks = one_sided_marks(engine, &engine.market_data, &marks);
     Ok(summary)
 }
 
@@ -651,6 +655,11 @@ fn run_multi_simulation(
             summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
             summary.silent_feeds = feed_silence.stats(|instrument| case.reads_feed(instrument));
             summary.missing_books = missing_books(&case.runner.engine);
+            summary.one_sided_marks = one_sided_marks(
+                &case.runner.engine,
+                &handler.shared.market_data,
+                fair_values,
+            );
             for stats in summary.instr_stats.values_mut() {
                 if let Some(id) = &mut stats.pnl_mark_signal {
                     original_id(original_ids, id);

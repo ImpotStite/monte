@@ -164,6 +164,12 @@ one the mark is invalid, which pauses the Strategy and cancels its orders. Set
 venue, when you trade a thin or new market where you may be the only quote on
 a side.
 
+A simulation runs on and values the open position at the last valid
+mark, so its PnL and drawdown stand still until both sides return. For example,
+if the last ask goes while you hold 1,000 tokens marked at 0.05, they still count
+as 50 even if the best bid then falls to 0.03. When the run ends that way,
+it prints a warning that names the book.
+
 On a thin book this can also happen briefly while another trader is quoting.
 The mark subtracts your order once the venue acknowledges it, which can be
 before the feed's book shows it. If your order joins the only bid at 99.98,

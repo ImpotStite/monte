@@ -181,7 +181,8 @@ maturity, then is worth nothing. A Principal Token (`PT`) pays no interest and
 redeems for 1 `accountingAsset` at maturity. By default a simulation counts
 neither, so a strategy that holds `YT` looks worse than it was. Set
 `include_yield=True` on a `StrategySimulation` or `StrategySimulationBatch` to
-settle both, on `PENDLE` and `PENDLELOB` instruments alike.
+settle both, on `PENDLE` and `PENDLELOB` instruments alike. A run that held or
+shorted `YT` without it ends with a warning.
 
 For example, `pyIndex` goes from 1.200 to 1.206 while a strategy holds 1,000
 `YT`. The interest is `1000 * (1.206 / 1.200 - 1) = 5`, Pendle keeps 5% of

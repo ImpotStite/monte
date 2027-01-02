@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use super::feed_silence::SilentFeedStats;
 use super::gas::InstrumentGas;
 use super::order_quota::OrderQuotaSummary;
+use super::pnl_warnings::OneSidedMarks;
 use super::records::SimulationResponseRecord;
 use crate::markouts::{FillCategory, MarkoutHorizonSummary};
 
@@ -37,6 +38,9 @@ pub(crate) struct SimulationSummary {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) ignore_drawdown_limits: bool,
     pub(crate) closed_usd: f64,
+    /// For a warning, not part of the summary written.
+    #[serde(skip)]
+    pub(crate) one_sided_marks: OneSidedMarks,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) funding_quote: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -313,6 +317,7 @@ fn finish_summary(
         pnl_periods: None,
         ignore_drawdown_limits: false,
         closed_usd: pnl - ending_mark_value,
+        one_sided_marks: BTreeMap::new(),
         funding_quote: None,
         yield_quote: None,
         maker_rewards_quote: None,
