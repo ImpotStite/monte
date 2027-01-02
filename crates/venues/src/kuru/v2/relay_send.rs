@@ -1490,6 +1490,10 @@ mod tests {
         assert!(fatal_rx.try_recv().is_err());
 
         // Case 3: superseded intent cannot be checked (RPC error x VERIFY_TRIES) -> fatal.
+        // The node answers with an error, which ends each try at once; an unreachable
+        // node would hold each for `CHAIN_CATCH_UP`.
+        let refused = json!({"error": {"code": -32000, "message": "unavailable"}});
+        let (url, server) = mock_rpc(vec![("eth_getBlockByNumber", refused); VERIFY_TRIES]);
         let (tx, rx) = mpsc::channel();
         let (fatal_tx, fatal_rx) = monte_execution::live_wake::channel();
         tx.send(Unverified {
@@ -1498,11 +1502,8 @@ mod tests {
         })
         .unwrap();
         drop(tx);
-        run_verifier(
-            JsonRpc::new(UNBOUND_URL.to_owned(), None).unwrap(),
-            rx,
-            fatal_tx,
-        );
+        run_verifier(JsonRpc::new(url, None).unwrap(), rx, fatal_tx);
+        server.join().unwrap();
         let fatal = fatal_rx.try_recv().unwrap();
         assert!(
             fatal

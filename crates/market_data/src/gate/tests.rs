@@ -180,8 +180,8 @@ fn lost_connections_reconnect_in_process() {
     control.push(Message::Ping(Vec::new().into()));
     let trades = json!({"time": 1, "channel": "futures.trades", "event": "update", "result": []});
     let idle = (2, Hangup::Away, "closed by the venue");
-    let controls = vec![vec![], control, frames([trades])];
-    assert_idle_unhealthy(&runtime, idle, controls, |url| {
+    control.extend(frames([trades]));
+    assert_idle_unhealthy(&runtime, idle, vec![control], |url| {
         record(url, "1", &mut |_| {})
     });
 }

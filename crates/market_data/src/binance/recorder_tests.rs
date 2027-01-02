@@ -493,7 +493,7 @@ fn lost_connections_reconnect_in_process() {
         ("BINANCE_USDM_FAST_DEPTH", Some("0")),
     ];
     let idle = (0, Hangup::Away, "closed by the venue");
-    assert_idle_unhealthy(&runtime, idle, vec![vec![], vec![ping()]], |url| {
+    assert_idle_unhealthy(&runtime, idle, vec![vec![ping()]], |url| {
         record_from(&runtime, ("perp", ("ws://unused", url)), &usdm, |_| {})
     });
 
@@ -501,11 +501,8 @@ fn lost_connections_reconnect_in_process() {
     let ack = Message::Text(r#"{"result":null,"id":1}"#.into());
     let now_us = chrono::Utc::now().timestamp_micros();
     let no_trades = sbe::test_encode::encode_trades(now_us, now_us, -2, -2, &[], "BTCUSDT");
-    let controls = vec![
-        vec![shutdown.clone()],
-        vec![ping(), ack, shutdown.clone()],
-        vec![Message::Binary(no_trades.into()), shutdown],
-    ];
+    let no_trades = Message::Binary(no_trades.into());
+    let controls = vec![vec![ping(), ack, no_trades, shutdown]];
     let idle = (0, Hangup::Drop, "serverShutdown");
     assert_idle_unhealthy(&runtime, idle, controls, |url| {
         let sbe = [

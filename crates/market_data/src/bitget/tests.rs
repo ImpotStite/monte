@@ -187,9 +187,11 @@ fn lost_connections_reconnect_in_process() {
     control.push(Message::Text("pong".into()));
     control.push(Message::Ping(Vec::new().into()));
     let trades = json!({"instType": "SPOT", "topic": "publicTrade", "symbol": "BTCUSDT"});
-    let no_trades = frames([json!({"action": "update", "arg": trades, "data": [], "ts": 1})]);
+    control.extend(frames([
+        json!({"action": "update", "arg": trades, "data": [], "ts": 1}),
+    ]));
     let idle = (1, Hangup::Away, "closed by the venue");
-    assert_idle_unhealthy(&runtime, idle, vec![vec![], control, no_trades], |url| {
+    assert_idle_unhealthy(&runtime, idle, vec![control], |url| {
         record(url, "1", &mut |_| {})
     });
 }

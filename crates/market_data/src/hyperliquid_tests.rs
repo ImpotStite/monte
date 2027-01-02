@@ -226,11 +226,11 @@ fn lost_connections_reconnect_in_process() {
     let subscribed = text(r#"{"channel":"subscriptionResponse","data":{"method":"subscribe"}}"#);
     let mut control = vec![subscribed, text(r#"{"channel":"pong"}"#)];
     control.push(Message::Ping(Vec::new().into()));
-    let fast = vec![text(r#"{"channel":"trades","data":[]}"#)];
-    let general = vec![text(r#"{"channel": "trades", "data": []}"#)];
+    // Empty trade batches, on the prefix fast path and the general one.
+    control.push(text(r#"{"channel":"trades","data":[]}"#));
+    control.push(text(r#"{"channel": "trades", "data": []}"#));
     let idle = (3, Hangup::Away, "closed by the venue");
-    let controls = vec![vec![], control, fast, general];
-    assert_idle_unhealthy(&runtime, idle, controls, |url| {
+    assert_idle_unhealthy(&runtime, idle, vec![control], |url| {
         record(url, &[(RECONNECT_LIMIT_ENV, Some("1"))], &mut |_| {}).0
     });
 

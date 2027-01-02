@@ -583,18 +583,18 @@ fn poll_events(venue: &mut crate::WorkerVenue, want: usize) -> Vec<OrderEvent> {
 #[test]
 fn dead_man_switch_refreshes_through_a_full_countdown_of_queued_commands() {
     let server = FakeServer::start(FakeState {
-        mass_cancel_delay: Duration::from_secs(1),
+        mass_cancel_delay: Duration::from_millis(100),
         ..Default::default()
     });
-    let (mut venue, _) = connect_extended_live_venue(server.config()).unwrap();
+    let mut venue = connect_fast_switch(&server);
     for i in 0..34 {
         venue
             .cancel_all(vec![cancel_req(&format!("queued-{i}"), Side::Buy)])
             .unwrap();
     }
     let start = server.state.lock().unwrap().dms_armed_at[0];
-    while start.elapsed() < Duration::from_secs(31) {
-        std::thread::sleep(Duration::from_millis(100));
+    while start.elapsed() < FAST_COUNTDOWN + Duration::from_millis(100) {
+        std::thread::sleep(Duration::from_millis(10));
         venue.check_health().unwrap();
     }
     let (completed, arms) = {
@@ -609,9 +609,9 @@ fn dead_man_switch_refreshes_through_a_full_countdown_of_queued_commands() {
     );
     assert!(
         arms.windows(2)
-            .all(|pair| pair[1] - pair[0] < Duration::from_secs(30))
+            .all(|pair| pair[1] - pair[0] < FAST_COUNTDOWN)
     );
-    assert!(arms.last().unwrap().elapsed() < Duration::from_secs(30));
+    assert!(arms.last().unwrap().elapsed() < FAST_COUNTDOWN);
 }
 
 #[test]
@@ -3174,13 +3174,30 @@ fn shutdown_sends_what_is_queued_before_its_final_cancel() {
     assert_eq!(st.dms_countdowns.last(), Some(&0));
 }
 
-/// The real timings shrunk, against a countdown of 1.8 s.
+/// The countdown [`FAST_SWITCH`] is timed against.
+const FAST_COUNTDOWN: Duration = Duration::from_millis(1800);
+
+/// The real timings shrunk, against [`FAST_COUNTDOWN`].
 const FAST_SWITCH: SwitchTimings = SwitchTimings {
     refresh: Duration::from_millis(300),
     attempt: Duration::from_millis(200),
     retry: Duration::from_millis(50),
     stop: Duration::from_millis(1500),
 };
+
+/// Two failed attempts fit before the strategy stops, and it stops before the countdown ends:
+/// for the real timings, which no test waits out, and for the shrunk ones standing in for them.
+#[test]
+fn switch_timings_leave_room_for_retries_within_the_countdown() {
+    let countdown = Duration::from_secs(super::live::DMS_COUNTDOWN_SECS);
+    for (timings, countdown) in [
+        (SwitchTimings::default(), countdown),
+        (FAST_SWITCH, FAST_COUNTDOWN),
+    ] {
+        let retried = timings.refresh + (timings.attempt + timings.retry) * 2;
+        assert!(retried < timings.stop && timings.stop < countdown);
+    }
+}
 
 fn connect_fast_switch(server: &FakeServer) -> crate::WorkerVenue {
     connect_with_limits(server.config(), Duration::from_secs(5), FAST_SWITCH)
