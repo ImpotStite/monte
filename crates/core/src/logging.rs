@@ -13,10 +13,15 @@
 //! A program that embeds Monte can call [`init`] too, or install a subscriber
 //! of its own.
 
+mod background;
+
+pub use background::FlushOnDrop;
+
+use background::Queue;
 use serde_json::{Map, Value};
 use std::fmt::{self, Write as _};
 use std::io::Write as _;
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
 use tracing::subscriber::NoSubscriber;
@@ -44,6 +49,9 @@ const DEPENDENCIES: [(&str, LevelFilter); 7] = [
     ("tower", LevelFilter::WARN),
 ];
 
+/// The background writer's queue, if this process's lines go through one.
+static BACKGROUND: OnceLock<Queue> = OnceLock::new();
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Format {
     Text,
@@ -65,33 +73,79 @@ impl Format {
 /// names. Does nothing if the process already has a subscriber, so a program
 /// that installs its own keeps it.
 pub fn init() {
-    install(None);
+    install(None, write_stderr);
 }
 
-/// [`init`] for a process that serves one venue: JSON lines carry it as
-/// `venue`, unless the line names another.
-pub fn init_for_venue(venue: &str) {
-    install(Some(venue.to_owned()));
+/// [`init`] for a live process that serves one venue, such as a recorder:
+///
+/// - JSON lines carry it as `venue`, unless the line names another.
+/// - A background thread writes the lines, so a slow stderr never holds up the
+///   thread that logs. Keep the returned value until the process is about to
+///   exit: dropping it writes the last lines. Those of a killed process are lost.
+pub fn init_for_venue(venue: &str) -> FlushOnDrop {
+    let notice_venue = venue.to_owned();
+    let report_dropped = move |count: u64| {
+        // Written here rather than queued: the queue may be full again.
+        let lines = Lines {
+            format: requested_format().unwrap_or(Format::Text),
+            venue: Some(notice_venue.clone()),
+            write: write_stderr,
+        };
+        tracing::subscriber::with_default(subscriber(lines), || {
+            tracing::warn!(count, "dropped log lines: stderr was not keeping up");
+        });
+    };
+    let venue = Some(venue.to_owned());
+    let Ok(queue) = Queue::start(write_stderr, report_dropped) else {
+        // No thread to spare. Lines that may wait beat no lines.
+        install(venue, write_stderr);
+        return FlushOnDrop(None);
+    };
+    let sender = queue.clone();
+    if !install(venue, move |line| sender.push(line)) {
+        return FlushOnDrop(None);
+    }
+    let _ = BACKGROUND.set(queue.clone());
+    FlushOnDrop(Some(queue))
+}
+
+/// Run `f` on the background writer thread, if there is one: to move it to
+/// another CPU, which only the thread itself can do.
+pub fn run_on_writer_thread(f: fn()) {
+    if let Some(queue) = BACKGROUND.get() {
+        queue.run(f);
+    }
 }
 
 /// Unlike `eprintln!`, does not panic if stderr is a pipe nobody reads any more:
 /// that must not stop a live process.
-fn write_stderr(line: &str) {
+fn write_stderr(line: String) {
     let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
-fn install(venue: Option<String>) {
+/// The format `MONTE_LOG_FORMAT` names, or `None` if it names no format.
+fn requested_format() -> Option<Format> {
     let requested = std::env::var_os(LOG_FORMAT_ENV).unwrap_or_default();
-    let format = requested.to_str().and_then(Format::parse);
+    requested.to_str().and_then(Format::parse)
+}
+
+/// Whether the process had no subscriber, so now has this one.
+fn install(venue: Option<String>, write: impl Fn(String) + Send + Sync + 'static) -> bool {
+    let format = requested_format();
     let lines = Lines {
         format: format.unwrap_or(Format::Text),
         venue,
-        write: write_stderr,
+        write,
     };
-    if tracing::subscriber::set_global_default(subscriber(lines)).is_ok() && format.is_none() {
+    if tracing::subscriber::set_global_default(subscriber(lines)).is_err() {
+        return false;
+    }
+    if format.is_none() {
+        let requested = std::env::var_os(LOG_FORMAT_ENV).unwrap_or_default();
         // Not an error: a typo here should not keep a recorder or bot down.
         tracing::warn!("unknown {LOG_FORMAT_ENV} {requested:?}, expected text or json; using text");
     }
+    true
 }
 
 /// Say so on stderr, once per process, if this thread has no subscriber, for a
@@ -104,7 +158,8 @@ pub fn warn_if_discarded() {
         WARNED.call_once(|| {
             write_stderr(
                 "no tracing subscriber is installed, so Monte's log lines are discarded; call \
-                 monte_core::logging::init() at startup or install your own\n",
+                 monte_core::logging::init() at startup or install your own\n"
+                    .to_owned(),
             );
         });
     }
@@ -112,7 +167,7 @@ pub fn warn_if_discarded() {
 
 fn subscriber<W>(lines: Lines<W>) -> impl Subscriber + Send + Sync
 where
-    W: Fn(&str) + Send + Sync + 'static,
+    W: Fn(String) + Send + Sync + 'static,
 {
     let targets = Targets::new()
         .with_default(LevelFilter::INFO)
@@ -127,7 +182,7 @@ struct Lines<W> {
     write: W,
 }
 
-impl<S: Subscriber, W: Fn(&str) + 'static> Layer<S> for Lines<W> {
+impl<S: Subscriber, W: Fn(String) + 'static> Layer<S> for Lines<W> {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         let mut fields = Fields::default();
         event.record(&mut fields);
@@ -137,7 +192,7 @@ impl<S: Subscriber, W: Fn(&str) + 'static> Layer<S> for Lines<W> {
         };
         line.push('\n');
         // One write, so that lines from two threads do not mix.
-        (self.write)(&line);
+        (self.write)(line);
     }
 }
 
@@ -228,7 +283,7 @@ mod tests {
         let lines = Lines {
             format,
             venue: venue.map(str::to_owned),
-            write: move |line: &str| sink.lock().unwrap().push_str(line),
+            write: move |line: String| sink.lock().unwrap().push_str(&line),
         };
         tracing::subscriber::with_default(subscriber(lines), log);
         let output = output.lock().unwrap();

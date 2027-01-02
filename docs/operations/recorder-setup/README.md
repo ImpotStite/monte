@@ -267,7 +267,7 @@ env vars that trade a dedicated core for lower latency:
 - `MARKET_DATA_BUSY_POLL=1`: spins the feed thread on the socket without
   sleeping (uses 100% of one core continuously).
 - `MARKET_DATA_PIN_CPU=N`: pins the feed thread to CPU `N` and moves writer,
-  NATS, and tokio blocking threads off `N`.
+  NATS, logging, and tokio blocking threads off `N`.
 
 Use both together, and **isolate CPU `N`** via `busy_poll_cpu` in
 `production-services.json` (see [CPU isolation](../host-tuning.md#cpu-isolation)
@@ -447,8 +447,13 @@ becomes one JSON object:
   must accept both.
 - **Set it in the process environment.** A value in a `.env` file is read too
   late to apply. An unknown value logs a warning and uses `text`.
+- **A slow log reader does not hold up recording.** A background thread writes
+  the `tracing` lines. If stderr stalls, up to 4,096 lines wait; after that, new
+  ones are dropped and a warning says how many. The recorder writes the lines
+  still waiting before it exits, for at most a second, but a `SIGKILL` loses them.
+  Plain-text lines not yet moved to `tracing` still wait for stderr.
 
-Every other Monte binary reads the same setting.
+Every other Monte binary reads the same setting, but writes its lines directly.
 
 If you run a recorder from your own Rust program, call
 `monte_core::logging::init_for_venue("okx")` first, or install your own `tracing`
@@ -457,7 +462,7 @@ subscriber, the part that receives log lines. With neither, lines logged through
 
 ```rust
 fn main() -> anyhow::Result<()> {
-    monte_core::logging::init_for_venue("okx");
+    let _flush = monte_core::logging::init_for_venue("okx");
     monte_market_data::feed_thread::run(monte_market_data::okx::run_from_env())
 }
 ```

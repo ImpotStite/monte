@@ -61,7 +61,7 @@ class RepoInvariantsTests(unittest.TestCase):
         init = "fn main() {\n    monte_core::logging::init();\n}\n"
         sources = {
             "src/main.rs": init,
-            "src/bin/venue.rs": init.replace("init()", "init_for_venue(venue)"),
+            "src/bin/venue.rs": init.replace("monte_core::logging::init()", "let _flush = monte_core::logging::init_for_venue(venue)"),
             "src/bin/wrapper.rs": "fn main() {\n    demo::run_cli(args)\n}\n",
             "src/bin/disabled.rs": "fn main() {\n    // demo::run_cli(args)\n}\n",
             "src/bin/silent.rs": "fn main() {\n    // monte_core::logging::init();\n}\n",

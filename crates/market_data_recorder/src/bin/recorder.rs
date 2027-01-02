@@ -98,7 +98,7 @@ fn main() -> Result<ExitCode> {
         println!("{}", usage());
         return Ok(ExitCode::SUCCESS);
     }
-    monte_core::logging::init_for_venue(venue);
+    let log_flush = monte_core::logging::init_for_venue(venue);
     tracing::info!(
         "{}",
         monte_core::build_info::startup_line(
@@ -110,7 +110,9 @@ fn main() -> Result<ExitCode> {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // What returning it would print, but as a log line, so that a JSON
-            // log shows why the recorder stopped.
+            // log shows why the recorder stopped. A full queue would drop it,
+            // so make room first.
+            log_flush.flush();
             tracing::error!("Error: {error:?}");
             ExitCode::FAILURE
         }

@@ -15,7 +15,7 @@
 //! - `MARKET_DATA_PIN_CPU=N` pins the thread to CPU `N`, so the scheduler
 //!   cannot move a spinning thread. Every other thread of the recorder, the
 //!   archive writers, the NATS connection, and tokio's blocking pool, moves
-//!   off `N` as it starts.
+//!   off `N` as it starts, and the log writer, already running, moves then.
 //!
 //! Use them together, and keep the rest of the host off the core: see
 //! `docs/operations/recorder-setup/README.md`.
@@ -75,6 +75,8 @@ where
     let settings = FeedThreadSettings::from_env()?;
     if let Some(cpu) = settings.pin_cpu {
         pin_feed_thread(cpu).with_context(|| format!("{PIN_CPU_ENV}={cpu}"))?;
+        // It started before the pin, when every CPU was open to it.
+        monte_core::logging::run_on_writer_thread(leave_feed_cpu);
         eprintln!("feed thread pinned to cpu {cpu}");
     }
     if settings.busy_poll {

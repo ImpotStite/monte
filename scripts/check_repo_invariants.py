@@ -41,7 +41,9 @@ SECRET_FIELD_RE = re.compile(
     r"\b(?:pub\s+)?(?:\([^)]*\)\s+)?(private_key|api_secret|secret_key|signing_key|passphrase)\s*:"
 )
 
-LOGGING_INIT_RE = re.compile(r"^\s*monte_core::logging::init(?:_for_venue)?\(", re.MULTILINE)
+LOGGING_INIT_RE = re.compile(
+    r"^\s*(?:let (?!_ )\w+ = )?monte_core::logging::init(?:_for_venue)?\(", re.MULTILINE
+)
 # A call to a library's `run_cli`, not one in a `//` comment.
 RUN_CLI_RE = re.compile(r"^(?:(?!//).)*::run_cli\(", re.MULTILINE)
 
