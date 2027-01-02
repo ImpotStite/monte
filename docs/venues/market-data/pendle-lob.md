@@ -12,7 +12,7 @@ Live-only off-chain limit order book for Pendle V2 markets over Pendle's public 
 | **Same-event correlation** | **Archived fills carry `tradeId`** (`<tx_hash>:<log_index>`). Book frames carry no sequence number or order ID; paired `PT` and `YT` updates share the same `receivedTimestampNs` |
 | **Venue time ⇒ distinct event** | **No** (Socket.IO frames have no server timestamp and multiple fills can share a block timestamp) |
 | **Clock** | Replay and live envelopes run on `receivedTimestampNs` (recorder observe time, monotonic per instrument across snapshots and fills); `supports_venue_time`: **no** |
-| **Seeding & backfill** | Seeds on the first non-empty book snapshot (`feed_waits_for_a_snapshot = true`); **live-only** (no backfill) |
+| **Seeding & backfill** | Seeds on the first non-empty book snapshot (`feed_waits_for_a_snapshot = true`); **live-only** book (no backfill). The recorder [recovers missed trades](#trades-missed-during-a-restart) from the chain at startup |
 | **Simulation & trading** | **Simulatable** (`QueueModel::PendleLob`, APY-keyed level images on receive time; `fees_bps` must give the taker fee) · No order entry |
 | **Units** | Natural `PT` or `YT` units (`10^pt_decimals`), quoted in `accountingAsset`. Prices lie in `(0, 1)`. Listed in `BASE_UNIT_VENUES`; no `instrument-metadata.json` entry is needed. |
 | **Config hot-reload** | No (restart `monte-recorder-<name>` after editing `instruments`) |
@@ -24,7 +24,7 @@ Live-only off-chain limit order book for Pendle V2 markets over Pendle's public 
 - **Book validity.** Pendle can publish a locked book (`best_bid == best_ask`). The recorder preserves both sides and their quantities, and the Feed stays valid. This also applies when rounding locks only the YT book. Pendle never matches two makers, so a book can also stay crossed (`best_bid > best_ask`), for days on some markets. The recorder keeps every level and warns once when the cross starts. The Feed then reports a crossed book, which holds strategies until it uncrosses.
 - **`caps_book_depth` is `false`:** `YT` tokens trade near zero (e.g. `~0.0056 USDe` on Monad `sUSDe`), where bps-based depth capping would drop most resting `YT` levels.
 - **Book snapshots are not order-flow impulses:** every frame is a full `BookSnapshot`. `PassiveOFIImpulse` treats a book snapshot as a resync and does not score it as passive flow, so on `PENDLELOB` that signal stays at 0 when the resting book changes. Book-state signals (`BookField`, `Midpoint`, `Microprice`, `PriceForNotional`, `PriceForSize`, `PriceForRestingQuantity`) update on each image; `ImpliedApy` and `TimeToExpiry` recompute from the graph clock (`now_ns`).
-- **Live-only:** a stopped recorder leaves a permanent gap that cannot be backfilled from Pendle's API.
+- **Live-only book:** a stopped recorder leaves a permanent gap in the book. Pendle's API cannot fill it. Only the trades [can be recovered](#trades-missed-during-a-restart).
 :::
 
 Related venue page for on-chain AMM liquidity on the same markets: [Pendle V2 AMM (PENDLE)](pendle.md).
@@ -107,9 +107,9 @@ Pendle's Socket.IO server publishes book snapshots only. Limit-order fills settl
 
 - **Enabling fill ingestion:** by default (`PENDLE_LOB_ENABLE_FILLS` unset), the recorder watches `OrderFilledV2` on any recorded chain whose HTTP RPC environment variable is set (`ETHEREUM_RPC_URL`, `BSC_RPC_URL`, `RPC_URL` on Monad, `XLAYER_RPC_URL`, `HYPEREVM_RPC_URL`, `ROBINHOOD_RPC_URL`, `BASE_RPC_URL`, `PLASMA_RPC_URL`, or `ARBITRUM_RPC_URL`). Set `PENDLE_LOB_ENABLE_FILLS=true` to require fill watching across every recorded chain (falling back to each chain's default public RPC when its env var is unset), or `PENDLE_LOB_ENABLE_FILLS=false` to disable fill watching completely.
 - **RPC requirements for fills:** the watcher treats an empty `eth_getLogs` answer as a block without fills. A load-balanced endpoint can silently lose fills if a lagging replica answers `[]` for a block hash it does not know, instead of an error. Public endpoints can also rate-limit the per-block requests (`429`). Point each chain's HTTP RPC variable at a single dedicated node when fills matter, above all `RPC_URL` on Monad and `BASE_RPC_URL` on Base.
-- **Startup checks and liveness:** each active chain fill watcher verifies `eth_chainId` against the configured `chain_id`, checks that `PendleLimitRouter` has deployed bytecode (`eth_getCode`), seeds the canonical head header (`eth_getBlockByNumber("latest", false)`), and seeds `YT.pyIndexCurrent()`. An RPC for the wrong chain, or a router without bytecode, ends the recorder at once. An RPC that does not answer does not: the recorder retries every 10 s and records books meanwhile. Fills start at the chain's latest block once it answers, so fills from before that are missing. WebSocket `eth_subscribe("newHeads")` setup (when `<CHAIN>_RPC_WEBSOCKET_URL` is set) is bounded by a timeout (capped at `PENDLE_LOB_SILENCE_SECONDS`) and falls back to HTTP polling rather than stalling fills.
+- **Startup checks and liveness:** each active chain fill watcher verifies `eth_chainId` against the configured `chain_id`, checks that `PendleLimitRouter` has deployed bytecode (`eth_getCode`), seeds the canonical head header (`eth_getBlockByNumber("latest", false)`), and seeds `YT.pyIndexCurrent()`. An RPC for the wrong chain, or a router without bytecode, ends the recorder at once. An RPC that does not answer does not: the recorder retries every 10 s and records books meanwhile. Live fills start at the chain's latest block once it answers, and the [startup recovery](#trades-missed-during-a-restart) adds the ones from before that. WebSocket `eth_subscribe("newHeads")` setup (when `<CHAIN>_RPC_WEBSOCKET_URL` is set) is bounded by a timeout (capped at `PENDLE_LOB_SILENCE_SECONDS`) and falls back to HTTP polling rather than stalling fills.
 - **Canonical log reads:** The watcher verifies that each range starts at a child of the retained ancestor, checks header continuity and requests `eth_getLogs` by `blockHash` for each block, including `NewInterestIndex` lookups. Providers must support this filter and report unknown hashes as errors. A poll can issue up to eight concurrent requests. Missing headers, unknown blocks, and failed historical index reads retry without advancing the cursor. Historical index reads require RPC support for an EIP-1898 `eth_call` block selector with `blockHash` and `requireCanonical: true`. This ties the index to the same chain as the fill logs.
-- **Progress and reorgs:** The watcher attempts HTTP polling even when WebSocket notifications go quiet. A scan that advances the cursor resets the silence timer. A stale HTTP response cannot erase a higher pending head seen over either transport. If the cursor stops advancing for longer than `PENDLE_LOB_SILENCE_SECONDS`, the watcher logs `fills stalled` and retries every 10 s. The books and the other chains' fills keep recording. Once the RPC answers, the watcher resumes from its cursor, logs `fills resumed`, and records the fills it missed with their own block time in `timestampNs` and a late `receivedTimestampNs`. The simulator then fills only [orders that were resting at that time](../../concepts/simulator-fill-model/level-venues.md#pendle-lob-apy-keyed-levels). Restarting the recorder during a stall skips them, because it starts again at the latest block. It rescans same-height replacements and shallow reorgs using recent block hashes. Already published orphaned fills remain in the stream. Dispatched fills are stamped after RPC completion and lower-bounded by the last segment rotation cutoff so a delayed fill cannot reopen a finalized Avro segment. For each instrument, a separately flushed batch starts at least one nanosecond after the previous batch ends so replay preserves packet boundaries.
+- **Progress and reorgs:** The watcher attempts HTTP polling even when WebSocket notifications go quiet. A scan that advances the cursor resets the silence timer. A stale HTTP response cannot erase a higher pending head seen over either transport. If the cursor stops advancing for longer than `PENDLE_LOB_SILENCE_SECONDS`, the watcher logs `fills stalled` and retries every 10 s. The books and the other chains' fills keep recording. Once the RPC answers, the watcher resumes from its cursor, logs `fills resumed`, and records the fills it missed with their own block time in `timestampNs` and a late `receivedTimestampNs`. The simulator then fills only [orders that were resting at that time](../../concepts/simulator-fill-model/level-venues.md#pendle-lob-apy-keyed-levels). If the recorder restarts during a stall, the [startup recovery](#trades-missed-during-a-restart) adds them. It rescans same-height replacements and shallow reorgs using recent block hashes. Already published orphaned fills remain in the stream. Dispatched fills are stamped after RPC completion and lower-bounded by the last segment rotation cutoff so a delayed fill cannot reopen a finalized Avro segment. For each instrument, a separately flushed batch starts at least one nanosecond after the previous batch ends so replay preserves packet boundaries.
 - **Exact price and side normalization:** in Pendle's `LimitMathCore.sol`, `YT.NewInterestIndex` logs on fill blocks keep `pyIndex` exact (refreshing `YT.pyIndexCurrent()` if an earlier block without limit fills moved `_pyIndexStored`). For direct `SY` settlements (`order.token == sy_address`) on `YT_FOR_SY` (`3`) and `SY_FOR_YT` (`2`), `yt_price` is computed directly from exact `SY` proceeds (`netOutputToMaker` or `netInputFromMaker`) without dividing by `(r - 1)`, avoiding integer-truncation amplification on small `YT` fills. For `SY_FOR_PT` (`0`), `PT_FOR_SY` (`1`), and routed non-`SY` settlements (`order.token != sy_address`), `notionalVolume` is denominated in `SY` (PT-equivalent, even when a routed maker/taker settles in a 6-decimal ERC-20 such as USDC). Both paths compute exact single-rounding rational ratios to `f64`:
 
 ```text
@@ -129,6 +129,47 @@ size     = py_raw / 10^pt_decimals
   - The archive keeps `tradeId = "<tx_hash>:<log_index>"`. For reorg deduplication, the watcher remembers the last 4,096 fills by transaction hash, event topics, data, and occurrence within the transaction. Moving a transaction within a block changes its log indices but preserves those identities.
   - Both configured sides (`PT` and `YT`) receive the normalized trade print because a single `OrderFilledV2` removes liquidity from both complementary limit books.
 - **No local book cleaning:** `trades_lead_the_book` stays `false` because on-chain fills and off-chain Socket.IO snapshots arrive over independent paths and Socket.IO updates are full images. See [Level Venue Measurements](../../concepts/simulator-fill-model/level-venue-measurements.md#pendle-lob).
+
+### Trades missed during a restart
+
+While the recorder is down, for example during an update, it sees neither books
+nor trades. **The book of that gap is lost.** The trades stay on chain, so the
+next start adds them to the archive:
+
+1. Live recording starts first and is not delayed. Once 16 more blocks exist
+   (about 3 minutes on Ethereum), the recorder reads the limit-order fills of the
+   last 24 h back from the chain.
+2. It compares them with the `tradeId`s in the local archive, for each
+   instrument, and records only the missing ones. It logs
+   `recovered <n> trade rows missing from the archive`.
+
+This also recovers trades lost for another reason, such as a crash or an RPC that
+was down or not configured.
+
+- **Recovered trades arrive late.** `timestampNs` is the block time, and
+  `receivedTimestampNs` the time of recovery. For example, a trade of 12:05 missed
+  during a restart can be received at 12:20. Replay delivers it at 12:20, as
+  live consumers got it, so volume and trade flow signals count it then. For
+  research on past trades, group them by `timestampNs`.
+- **In a simulation,** a trade received more than 30 s after its block fills only
+  [orders that were already resting at that time](../../concepts/simulator-fill-model/level-venues.md#pendle-lob-apy-keyed-levels).
+  By default a strategy cancels its orders after 30 s without an update, so
+  after a longer gap the recovered trades usually fill nothing. They do not
+  make up for the missing book.
+- **Only since the recording began.** Trades older than an instrument's first
+  segment in those 24 h are left out, so a market you just added starts empty.
+- **Keep at least 24 h of segments on the recorder's disk.** The recorder cannot
+  see a trade in a segment that was deleted locally, and would record it again if
+  older segments remain.
+- **Cost:** one `eth_getLogs` per 400 blocks (100 on Monad), so about 20 requests on
+  Ethereum and 2,200 on Monad, one at a time. If the provider refuses that
+  range, the recorder halves it until one is accepted.
+- **If it fails,** the recorder logs why and keeps recording. The next start tries
+  again. A reorg while the recorder is down can change a trade's log index and so
+  its `tradeId`, which leaves that trade in the archive twice.
+
+Set `PENDLE_LOB_FILLS_CATCH_UP_SECONDS` to look further back, or to `0` to turn
+this off.
 
 ### Clock and latency
 
@@ -333,6 +374,7 @@ Shared recorder runtime settings, supervision, and spool rules: [Live Recording 
   | `PENDLE_LOB_SILENCE_SECONDS` | `60` | Maximum seconds without an order-book snapshot per subscribed room. Also caps read silence, and sets how long a chain's fills may make no progress before the recorder logs them as stalled. The deadline is `pingInterval + pingTimeout` (at least 15 s) capped by this value. Set below 15 to use that tighter bound as-is. Must be at least 1 |
   | `PENDLE_LOB_ENABLE_FILLS` | auto (unset) | `true` requires on-chain `OrderFilledV2` watching on every recorded chain (using default public RPCs if env vars are unset); `false` disables fills; unset enables fills on chains whose HTTP RPC env var (`ETHEREUM_RPC_URL`, `BSC_RPC_URL`, `RPC_URL`, `XLAYER_RPC_URL`, `HYPEREVM_RPC_URL`, `ROBINHOOD_RPC_URL`, `BASE_RPC_URL`, `PLASMA_RPC_URL`, `ARBITRUM_RPC_URL`) is set |
   | `PENDLE_LOB_FILLS_POLL_MS` | `1000` | HTTP `eth_getBlockByNumber` polling interval in milliseconds (minimum `50`) for active fill watchers; WebSocket `newHeads` is also subscribed (with bounded startup timeout and HTTP fallback) when `<CHAIN>_RPC_WEBSOCKET_URL` is set |
+  | `PENDLE_LOB_FILLS_CATCH_UP_SECONDS` | `86400` | How far back to look at startup for [trades missing from the archive](#trades-missed-during-a-restart). `0` turns it off |
   | `PENDLE_LOB_LIMIT_ROUTER` | `0x000000000000c9b3e2c3ec88b1b4c0cd853f4321` | Optional override for the `PendleLimitRouter` contract address |
 
 ::: details Local smoke-test command

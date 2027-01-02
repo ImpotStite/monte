@@ -7338,6 +7338,38 @@ fn pendle_lob_a_late_print_fills_only_orders_that_were_resting() {
     }
 }
 
+/// A recorder restart leaves a gap: the next images come first, then the trades
+/// it missed.
+#[test]
+fn pendle_lob_a_trade_recovered_after_a_restart_fills_only_older_orders() {
+    let clock = PENDLE_EXPIRY - 86_400;
+    let (block, restarted) = (clock + 20, clock + 600);
+    for (rested, filled) in [(clock + 1, 1), (restarted + 5, 0)] {
+        let mut sim = pendle_simulator(PENDLE_YT);
+        let image = |sim: &mut OrderBookExchangeSimulator, at| {
+            let levels = |apy| vec![pendle_yt_level(apy, at, 1_000.0)];
+            pendle_image(sim, at, levels(0.07), levels(0.09));
+        };
+        image(&mut sim, clock);
+        if rested < restarted {
+            pendle_rest(&mut sim, rested, Side::Buy, pendle_yt_price(0.08, clock));
+        }
+        image(&mut sim, restarted);
+        if rested > restarted {
+            pendle_rest(
+                &mut sim,
+                rested,
+                Side::Buy,
+                pendle_yt_price(0.08, restarted),
+            );
+        }
+        let print = pendle_yt_price(0.069, block);
+        let late = (block, restarted + 60);
+        let fills = pendle_print(&mut sim, late, Side::Sell, print, 1_000.0);
+        assert_eq!(fills.len(), filled, "{rested}: {fills:?}");
+    }
+}
+
 /// The book already shows what a late print took. Taking it again would let
 /// our next order join an emptied level, in front of the makers still there.
 #[test]

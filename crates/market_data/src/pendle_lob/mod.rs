@@ -175,7 +175,19 @@ impl App {
         let mut shutdown = ShutdownSignal::new()?;
         let mut opening = self.open_connections(now_timestamp_ns()?).fuse();
         let mut connections = Vec::new();
-        let mut fill_rx = fills::spawn_fill_watchers(self.config.fill_chains.clone());
+        let mut fill_rx = fills::spawn_fill_watchers(
+            self.config.fill_chains.clone(),
+            self.config.fills_catch_up.map(|lookback| fills::CatchUp {
+                events_dir: self.config.data_dir.join("events"),
+                market_dirs: self
+                    .instruments
+                    .iter()
+                    .map(|inst| inst.config.market_dir.clone())
+                    .collect(),
+                recording_start_ns: self.last_rotation_ns,
+                lookback,
+            }),
+        );
         let stop_at = self
             .config
             .run_seconds

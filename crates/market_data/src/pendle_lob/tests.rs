@@ -1221,6 +1221,7 @@ fn recorder_with_flushed_snapshot() -> (std::path::PathBuf, super::App, i64, i64
         silence_limit: Duration::from_secs(5),
         instruments: vec![inst_cfg],
         fill_chains: Vec::new(),
+        fills_catch_up: None,
     };
     let mut app = super::App::from_config_with_publisher(
         cfg,
@@ -1921,23 +1922,26 @@ async fn a_stalled_http_head_does_not_stop_the_recorder() {
         (200, json!({"jsonrpc":"2.0","id":1,"result":result}))
     })
     .await;
-    let mut rx = spawn_fill_watchers(vec![ChainFillConfig {
-        chain_id: 143,
-        limit_router: monte_venues::pendle_lob::LIMIT_ROUTER.to_owned(),
-        http_url,
-        ws_url: Some(ws_url),
-        poll_interval: Duration::from_millis(50),
-        max_block_range: 100,
-        silence_limit: Duration::from_millis(400),
-        ws_subscribe_timeout: Duration::from_secs(1),
-        targets: vec![WatchedTarget {
-            target_index: 0,
-            sy_address: "0xd1279361528c3c4588506e1746f81175dfa5f64e".to_owned(),
-            yt_address: "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd".to_owned(),
-            pt_decimals: 18,
-            token_kind: monte_venues::pendle::definition::PendleTokenKind::Pt,
+    let mut rx = spawn_fill_watchers(
+        vec![ChainFillConfig {
+            chain_id: 143,
+            limit_router: monte_venues::pendle_lob::LIMIT_ROUTER.to_owned(),
+            http_url,
+            ws_url: Some(ws_url),
+            poll_interval: Duration::from_millis(50),
+            max_block_range: 100,
+            silence_limit: Duration::from_millis(400),
+            ws_subscribe_timeout: Duration::from_secs(1),
+            targets: vec![WatchedTarget {
+                target_index: 0,
+                sy_address: "0xd1279361528c3c4588506e1746f81175dfa5f64e".to_owned(),
+                yt_address: "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd".to_owned(),
+                pt_decimals: 18,
+                token_kind: monte_venues::pendle::definition::PendleTokenKind::Pt,
+            }],
         }],
-    }])
+        None,
+    )
     .unwrap();
     // 16 advancing polls take 0.8 s, then the head stalls past the limit.
     let msg = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
@@ -2075,23 +2079,26 @@ async fn run_probe(case: Probe) {
         (200, json!({"jsonrpc":"2.0","id":id,"result":result}))
     })
     .await;
-    let mut rx = spawn_fill_watchers(vec![ChainFillConfig {
-        chain_id: 143,
-        limit_router: monte_venues::pendle_lob::LIMIT_ROUTER.into(),
-        http_url,
-        ws_url,
-        poll_interval: Duration::from_millis(if case == Probe::Quiet { 1200 } else { 50 }),
-        silence_limit: Duration::from_secs(1),
-        ws_subscribe_timeout: Duration::from_secs(1),
-        max_block_range: 100,
-        targets: vec![WatchedTarget {
-            target_index: 0,
-            sy_address: "0xd1279361528c3c4588506e1746f81175dfa5f64e".into(),
-            yt_address: "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd".into(),
-            pt_decimals: 18,
-            token_kind: monte_venues::pendle::definition::PendleTokenKind::Pt,
+    let mut rx = spawn_fill_watchers(
+        vec![ChainFillConfig {
+            chain_id: 143,
+            limit_router: monte_venues::pendle_lob::LIMIT_ROUTER.into(),
+            http_url,
+            ws_url,
+            poll_interval: Duration::from_millis(if case == Probe::Quiet { 1200 } else { 50 }),
+            silence_limit: Duration::from_secs(1),
+            ws_subscribe_timeout: Duration::from_secs(1),
+            max_block_range: 100,
+            targets: vec![WatchedTarget {
+                target_index: 0,
+                sy_address: "0xd1279361528c3c4588506e1746f81175dfa5f64e".into(),
+                yt_address: "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd".into(),
+                pt_decimals: 18,
+                token_kind: monte_venues::pendle::definition::PendleTokenKind::Pt,
+            }],
         }],
-    }])
+        None,
+    )
     .unwrap();
     let wait = if case == Probe::Stall { 4000 } else { 1800 };
     let msg = tokio::time::timeout(Duration::from_millis(wait), rx.recv()).await;
@@ -2353,4 +2360,232 @@ fn normalize_fill_handles_mixed_sy_pt_decimals_and_routed_settlements() {
     assert_eq!(inv_fill.side, Side::Sell);
     assert!((inv_fill.size - 100.0).abs() < 1e-9);
     assert!((inv_fill.price - 0.05).abs() < 1e-12);
+}
+
+/// A chain with one susde fill in each of `fill_blocks`. Each request for the
+/// latest block adds one. `replaced` is the block a reorg replaces right after
+/// it is first seen as the latest.
+struct FakeChain {
+    fill_blocks: Vec<u64>,
+    /// The timestamp of block 0.
+    base_s: Box<dyn Fn() -> u64 + Send + Sync>,
+    head: Arc<std::sync::atomic::AtomicU64>,
+    replaced: Option<u64>,
+    /// The node has dropped the blocks before this one.
+    oldest: u64,
+}
+
+impl FakeChain {
+    fn answer(&self, body: &JsonValue) -> Result<JsonValue, String> {
+        let hash = |n: u64, fork: u64| format!("0x{:064x}", n + fork * 1_000_000);
+        let header = |n: u64, first_sight: bool| {
+            let fork = |n| u64::from(self.replaced.is_some_and(|r| n >= r) && !first_sight);
+            json!({
+                "number": format!("0x{n:x}"),
+                "timestamp": format!("0x{:x}", (self.base_s)() + n),
+                "hash": hash(n, fork(n)),
+                "parentHash": hash(n.saturating_sub(1), fork(n.saturating_sub(1))),
+            })
+        };
+        let number = |v: &JsonValue| u64::from_str_radix(&v.as_str().unwrap()[2..], 16).unwrap();
+        Ok(match body["method"].as_str().unwrap() {
+            "eth_chainId" => json!("0x8f"),
+            "eth_getCode" => json!("0x6080"),
+            "eth_call" => json!(format!("0x{:064x}", 1_000_000_000_000_000_000u128)),
+            "eth_getBlockByNumber" if body["params"][0] == "latest" => {
+                let n = self.head.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                header(n, self.replaced == Some(n))
+            }
+            "eth_getBlockByNumber" if number(&body["params"][0]) < self.oldest => JsonValue::Null,
+            "eth_getBlockByNumber" => header(number(&body["params"][0]), false),
+            "eth_getLogs" => {
+                let filter = &body["params"][0];
+                let (from, to) = match filter["blockHash"].as_str() {
+                    Some(hash) => {
+                        let n = u64::from_str_radix(&hash[2..], 16).unwrap() % 1_000_000;
+                        (n, n)
+                    }
+                    None => (number(&filter["fromBlock"]), number(&filter["toBlock"])),
+                };
+                if to - from >= 10 {
+                    return Err("eth_getLogs is limited to a 10 block range".to_owned());
+                }
+                let fills = self.fill_blocks.iter().filter(|n| {
+                    (from..=to).contains(*n)
+                        && filter["topics"][0] == super::fills::order_filled_v2_topic()
+                });
+                fills
+                    .map(|&n| {
+                        make_susde_fill_log(
+                            &format!("0x{n:x}"),
+                            header(n, false)["hash"].as_str().unwrap(),
+                            &format!("0x{n:064x}"),
+                            "0x4",
+                            0,
+                            900_000_000_000_000_000_000,
+                            1_000_000_000_000_000_000_000,
+                            900_000_000_000_000_000_000,
+                        )
+                    })
+                    .collect()
+            }
+            method => panic!("unexpected {method}"),
+        })
+    }
+
+    async fn serve(self) -> String {
+        serve_json(move |_, body| {
+            let id = body["id"].clone();
+            let response = match self.answer(body) {
+                Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                Err(message) => json!({"jsonrpc": "2.0", "id": id,
+                    "error": {"code": -32600, "message": message}}),
+            };
+            (200, response)
+        })
+        .await
+    }
+}
+
+/// The fills of a restart are recorded once by the next run, by block time and
+/// received late, while the archive's own and older ones are left alone.
+#[test]
+fn a_restart_recovers_the_fills_it_missed_once() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let rest = runtime.block_on(serve_json(|_, _| (200, susde_api_json())));
+    let ws_url = runtime.block_on(serve_fake_socketio(HashMap::from([(
+        socket_room(143, SUSDE_MARKET, 3),
+        RoomScript {
+            frames: vec![susde_frame(
+                "994500000000000000000",
+                "1988200000000000000000",
+            )],
+            close_after: false,
+        },
+    )])));
+    let head = Arc::new(AtomicU64::new(100));
+    // Block 100 is mined as the first run starts, however late this test does.
+    let base = Arc::new(std::sync::OnceLock::new());
+    let first_call = Arc::clone(&base);
+    let rpc = runtime.block_on(
+        FakeChain {
+            // Before the first run, during it, and while the recorder is down.
+            fill_blocks: vec![50, 110, 500],
+            base_s: Box::new(move || {
+                *first_call.get_or_init(|| now_timestamp_ns().unwrap() as u64 / 1_000_000_000 - 100)
+            }),
+            head: Arc::clone(&head),
+            replaced: None,
+            oldest: 0,
+        }
+        .serve(),
+    );
+    with_recorder_env(
+        "pendle_lob_catch_up",
+        &[json!({"chain_id": 143, "market_address": SUSDE_MARKET, "kind": "both"})],
+        &[
+            ("PENDLE_LOB_REST_URL", Some(&rest)),
+            ("PENDLE_LOB_WS_URL", Some(&ws_url)),
+            ("PENDLE_LOB_ENABLE_FILLS", Some("true")),
+            ("PENDLE_LOB_FILLS_POLL_MS", Some("50")),
+            ("PENDLE_LOB_SILENCE_SECONDS", Some("5")),
+            ("RPC_URL", Some(&rpc)),
+            ("RPC_WEBSOCKET_URL", None),
+            ("RUN_SECONDS", Some("3")),
+        ],
+        |root| {
+            // `run_from_env` without the archive lock, which lasts as long as
+            // the process.
+            let run = || async {
+                let config = super::config::Config::from_env().await?;
+                let schema = Box::leak(Box::new(apache_avro::Schema::parse_str(include_str!(
+                    "../../schemas/pendle_lob_event.avsc"
+                ))?));
+                super::App::from_config(config, schema)?.run().await
+            };
+            let before_ns = (now_timestamp_ns().unwrap() - 60_000_000_000) as u64;
+            let trades = |instrument: &str| -> Vec<(u64, u64)> {
+                let after_ns = (now_timestamp_ns().unwrap() + 60_000_000_000) as u64;
+                HistoricalMarketDataReader::new(Some(root.join("market_data")))
+                    .unwrap()
+                    .load_packets(&InstrumentId::from(instrument), before_ns, after_ns)
+                    .unwrap()
+                    .iter()
+                    .flat_map(|p| p.updates())
+                    .filter(|u| u.as_trade_update().is_some())
+                    .map(|u| {
+                        let block_s = u.header.venue_timestamp_ns.unwrap() / 1_000_000_000;
+                        (block_s - base.get().unwrap(), u.timestamp())
+                    })
+                    .collect()
+            };
+            let blocks = |instrument| trades(instrument).iter().map(|t| t.0).collect::<Vec<_>>();
+            run_until_done(&runtime, run).unwrap();
+            assert_eq!(blocks(SUSDE_PT), [110]);
+
+            head.store(1_000, Ordering::SeqCst);
+            let restart_ns = now_timestamp_ns().unwrap() as u64;
+            run_until_done(&runtime, run).unwrap();
+            for instrument in [SUSDE_PT, SUSDE_YT] {
+                assert_eq!(blocks(instrument), [110, 500], "{instrument}");
+                assert!(trades(instrument)[1].1 > restart_ns);
+            }
+
+            run_until_done(&runtime, run).unwrap();
+            for instrument in [SUSDE_PT, SUSDE_YT] {
+                assert_eq!(blocks(instrument), [110, 500], "{instrument}");
+            }
+        },
+    );
+}
+
+/// The live watcher scans the start block again when a reorg replaces it.
+#[tokio::test]
+async fn a_replaced_start_block_is_not_recovered_twice() {
+    use super::fills::{CatchUp, ChainFillConfig, WatchedTarget, spawn_fill_watchers};
+    let http_url = FakeChain {
+        fill_blocks: vec![99, 100],
+        base_s: Box::new(|| 0),
+        head: Arc::new(100.into()),
+        replaced: Some(100),
+        oldest: 90,
+    }
+    .serve()
+    .await;
+    let chain = ChainFillConfig {
+        chain_id: 143,
+        limit_router: monte_venues::pendle_lob::LIMIT_ROUTER.to_owned(),
+        http_url,
+        ws_url: None,
+        poll_interval: Duration::from_millis(50),
+        max_block_range: 100,
+        silence_limit: Duration::from_secs(5),
+        ws_subscribe_timeout: Duration::from_secs(1),
+        targets: vec![WatchedTarget {
+            target_index: 0,
+            sy_address: "0xd1279361528c3c4588506e1746f81175dfa5f64e".to_owned(),
+            yt_address: "0xd0d72f0a23031dd3c7994fe340aa8551736c4efd".to_owned(),
+            pt_decimals: 18,
+            token_kind: monte_venues::pendle::definition::PendleTokenKind::Pt,
+        }],
+    };
+    let catch_up = CatchUp {
+        events_dir: std::env::temp_dir().join("monte_pendle_lob_no_archive"),
+        market_dirs: vec!["none".to_owned()],
+        recording_start_ns: 0,
+        lookback: Duration::from_secs(60),
+    };
+    let mut rx = spawn_fill_watchers(vec![chain], Some(catch_up)).unwrap();
+    let mut blocks = Vec::new();
+    while let Ok(fills) = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await {
+        blocks.extend(
+            fills
+                .unwrap()
+                .unwrap()
+                .iter()
+                .map(|f| f.block_ns / 1_000_000_000),
+        );
+    }
+    assert_eq!(blocks, [100, 99]);
 }

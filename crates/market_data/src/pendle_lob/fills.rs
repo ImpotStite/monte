@@ -25,6 +25,7 @@
 //!   `pyIndex` exact with zero per-fill `eth_call`s.
 
 mod blocks;
+mod catch_up;
 
 use crate::evm_rpc::{EvmRpcClient, RpcLog, parse_hex_u64, parse_new_head_message};
 use crate::onchain::resolve::RpcViews;
@@ -47,6 +48,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::mpsc;
 use tokio::time::{Duration, Instant, interval};
+
+pub(super) use catch_up::CatchUp;
 
 static ORDER_FILLED_V2_TOPIC: LazyLock<String> = LazyLock::new(|| {
     event_topic_hex(
@@ -510,9 +513,11 @@ async fn until_ok<T, F: Future<Output = Result<T>>>(call: impl Fn() -> F) -> T {
 
 /// Spawn one background fill watcher per configured chain. Any fatal error,
 /// such as an RPC for the wrong chain, is delivered on the returned channel so
-/// the recorder exits fail-closed. An RPC that is down is not fatal.
+/// the recorder exits fail-closed. An RPC that is down is not fatal. With
+/// `catch_up`, each also recovers the fills that earlier runs missed.
 pub(super) fn spawn_fill_watchers(
     chains: Vec<ChainFillConfig>,
+    catch_up: Option<CatchUp>,
 ) -> Option<mpsc::Receiver<Result<Vec<DispatchedFill>>>> {
     if chains.is_empty() {
         return None;
@@ -520,8 +525,9 @@ pub(super) fn spawn_fill_watchers(
     let (tx, rx) = mpsc::channel(256);
     for chain in chains {
         let tx = tx.clone();
+        let catch_up = catch_up.clone();
         tokio::spawn(async move {
-            if let Err(err) = watch_chain_fills(chain, &tx).await {
+            if let Err(err) = watch_chain_fills(chain, catch_up, &tx).await {
                 let _ = tx.send(Err(err)).await;
             }
         });
@@ -641,6 +647,7 @@ async fn resolve_scan_start(
 
 async fn watch_chain_fills(
     cfg: ChainFillConfig,
+    catch_up: Option<CatchUp>,
     tx: &mpsc::Sender<Result<Vec<DispatchedFill>>>,
 ) -> Result<()> {
     let rpc = EvmRpcClient::new(cfg.http_url.clone(), cfg.ws_url.clone(), RPC_TIMEOUT_SECS)?;
@@ -705,6 +712,16 @@ async fn watch_chain_fills(
             })
     })
     .await;
+    let mut catch_up = catch_up.map(|catch_up| catch_up::ChainCatchUp {
+        catch_up,
+        cfg: cfg.clone(),
+        rpc: rpc.clone(),
+        yt_topic_words: yt_topic_words.clone(),
+        targets_by_yt: targets_by_yt.clone(),
+        start_block: start_header.number,
+        start_hash: start_header.hash.clone(),
+    });
+    let settled = start_header.number + REORG_LOOKBACK as u64;
     let mut canonical_blocks = VecDeque::with_capacity(REORG_LOOKBACK);
     canonical_blocks.push_back((start_header.number, start_header.hash));
 
@@ -798,6 +815,12 @@ async fn watch_chain_fills(
                 continue;
             }
         };
+
+        if http_head.number >= settled
+            && let Some(catch_up) = catch_up.take()
+        {
+            tokio::spawn(catch_up.run(tx.clone()));
+        }
 
         // Remember work announced by either transport. A stale HTTP
         // replica returning the committed height cannot erase a failed scan.

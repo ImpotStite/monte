@@ -3,7 +3,9 @@
 - **A backfill writes the same segments a recorder would,** so replay,
   signal sampling, and simulation read it like live recording.
 - **Live-only venues without a historical backfill source** (ATLAS, Based,
-  Extended, Gum, HelloTrade, PENDLELOB, QFEX, Travix) cannot be backfilled directly. The 13
+  Extended, Gum, HelloTrade, PENDLELOB, QFEX, Travix) cannot be backfilled directly. The
+  PENDLELOB recorder only [recovers missed trades](../../venues/market-data/pendle-lob.md#trades-missed-during-a-restart)
+  at startup. The 13
   Tardis-covered crypto venues (Binance, Bitget, Bybit, CDC, Coinbase, Gate,
   Hyperliquid, Kraken, KuCoin, Lighter, OKX, Polymarket, Upbit) cannot be
   backfilled directly into live colos (`fal`/`tok`), but can be backfilled into

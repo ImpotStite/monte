@@ -25,6 +25,7 @@ use tokio::time::Duration;
 pub(super) const ROOT_DIR: &str = "pendlelob";
 const DEFAULT_FILLS_POLL_MS: u64 = 1_000;
 const MIN_FILLS_POLL_MS: u64 = 50;
+const DEFAULT_FILLS_CATCH_UP_SECONDS: u64 = 86_400;
 
 fn default_precision_decimal() -> i8 {
     DEFAULT_PRECISION_DECIMAL
@@ -76,6 +77,9 @@ pub(super) struct Config {
     pub(super) silence_limit: Duration,
     pub(super) instruments: Vec<InstrumentConfig>,
     pub(super) fill_chains: Vec<ChainFillConfig>,
+    /// `PENDLE_LOB_FILLS_CATCH_UP_SECONDS`: how far back to look at startup for
+    /// fills that earlier runs missed. `None` when disabled.
+    pub(super) fills_catch_up: Option<Duration>,
 }
 
 /// `PENDLE_LOB_SILENCE_SECONDS`, defaulting to 60s in production and to the
@@ -199,6 +203,7 @@ impl Config {
             silence_limit,
             instruments,
             fill_chains,
+            fills_catch_up: fills_catch_up_env()?,
         })
     }
 }
@@ -219,6 +224,12 @@ fn fills_mode_env() -> Result<FillsMode> {
             other => bail!("PENDLE_LOB_ENABLE_FILLS must be true or false; got {other:?}"),
         },
     }
+}
+
+fn fills_catch_up_env() -> Result<Option<Duration>> {
+    let seconds = crate::recorder_common::parse_env("PENDLE_LOB_FILLS_CATCH_UP_SECONDS")?
+        .unwrap_or(DEFAULT_FILLS_CATCH_UP_SECONDS);
+    Ok((seconds > 0).then(|| Duration::from_secs(seconds)))
 }
 
 fn fills_poll_interval_env() -> Result<Duration> {
