@@ -7,6 +7,39 @@
 //!
 //! Events about one venue take it as an argument, lowercase, such as `okx`: a
 //! program that embeds several recorders has nothing else to tell them apart.
+//!
+//! Every event, each under `market_data.` (a test keeps this complete):
+//!
+//! ```text
+//! ├── feed                    the venue's stream into the recorder
+//! │   ├── dropped             WARN   lost; one per outage
+//! │   ├── reconnect_failed    WARN   an attempt to replace it failed
+//! │   └── restored            INFO   replaced
+//! ├── book                    one market's order book
+//! │   ├── gap                 WARN   missed an update, so it is unusable
+//! │   ├── lost                WARN   discarded for another `LostReason`
+//! │   └── unrepaired          ERROR  wrong, but still in use
+//! ├── recorder
+//! │   └── failed              ERROR  exiting on an error
+//! ├── market
+//! │   └── added               INFO   a config refresh added a market
+//! ├── config
+//! │   ├── restart_required    ERROR  a change to a `RestartSetting`
+//! │   ├── refresh_failed      ERROR  the changed file could not be loaded
+//! │   └── stat_failed         WARN   could not check the file for changes
+//! ├── publish                 live data going out
+//! │   ├── disabled            ERROR  NATS is off until a restart
+//! │   ├── direct_disabled     ERROR  the direct socket is off until a restart
+//! │   ├── serialize_failed    ERROR  could not encode a message
+//! │   ├── connect_failed      WARN   could not reach NATS; retrying
+//! │   ├── connection_dropped  WARN   lost NATS; reconnecting
+//! │   ├── failed              WARN   could not send a message
+//! │   └── messages_dropped    WARN   messages not published, counted
+//! ├── envelope
+//! │   └── slow_parse          WARN   a consumer used the slow parser
+//! └── diagnostic
+//!     └── spool_failed        ERROR  could not save a diagnostic
+//! ```
 
 use std::fmt::{Arguments, Display};
 use std::path::Path;
@@ -45,8 +78,14 @@ logged_enum! {
         EpochChanged = "epoch_changed",
         /// The market moved past every level a depth-limited stream sent.
         OutOfRange = "out_of_range",
-        /// A later snapshot disagrees with the book.
-        ImageMismatch = "image_mismatch",
+        /// A later snapshot, or the chain, disagrees with the book.
+        SnapshotMismatch = "snapshot_mismatch",
+        /// The best prices the venue reports are not the book's.
+        BboMismatch = "bbo_mismatch",
+        /// An update, or a pool's state at startup, could not be applied.
+        ApplyFailed = "apply_failed",
+        /// The book included a proposed block that did not finalize.
+        BlockAbandoned = "block_abandoned",
     }
 }
 
@@ -254,6 +293,7 @@ impl BookLoss {
                 venue,
                 category,
                 symbol: Some(symbol),
+                channel: None,
                 reason,
                 detail: &self.detail,
                 gaps_in_a_row: in_a_row,
@@ -269,6 +309,8 @@ pub(crate) struct BookLost<'a> {
     pub category: Option<&'a str>,
     /// None when every book on the connection was.
     pub symbol: Option<&'a str>,
+    /// `proposed` for an on-chain recorder's proposed channel.
+    pub channel: Option<&'a str>,
     pub reason: LostReason,
     pub detail: &'a str,
     /// As in [`BookGap`].
@@ -282,12 +324,32 @@ impl BookLost<'_> {
             venue = self.venue,
             category = self.category,
             symbol = self.symbol,
+            channel = self.channel,
             reason = self.reason.as_str(),
             detail = self.detail,
             gaps_in_a_row = self.gaps_in_a_row,
-            "discarded the book; waiting for a new snapshot"
+            "discarded the book"
         );
     }
+}
+
+/// A book differs from the venue's but is still in use, as nothing the venue
+/// sends can replace it.
+pub(crate) fn book_unrepaired(venue: &str, symbol: &str, detail: &str) {
+    error!(
+        event = "market_data.book.unrepaired",
+        venue, symbol, detail, "the book is wrong and still in use"
+    );
+}
+
+/// The recorder is about to exit because of `cause`.
+pub fn recorder_failed(venue: &str, cause: &anyhow::Error) {
+    error!(
+        event = "market_data.recorder.failed",
+        venue,
+        error = format_args!("{cause:#}"),
+        "the recorder stopped on an error"
+    );
 }
 
 /// A market newly listed in the config is being recorded.
@@ -405,9 +467,9 @@ pub(crate) fn publish_failed(cause: &dyn Display) {
 }
 
 /// Live messages were not published. `dropped` counts all since the start.
-pub(crate) fn publish_dropped(dropped: u64) {
+pub(crate) fn publish_messages_dropped(dropped: u64) {
     warn!(
-        event = "market_data.publish.dropped",
+        event = "market_data.publish.messages_dropped",
         dropped, "live messages were not published to NATS"
     );
 }
@@ -436,6 +498,41 @@ pub(crate) mod recording {
             let subscriber = tracing_subscriber::registry().with(Recorder(Arc::clone(&events)));
             let _guard = tracing::subscriber::set_default(subscriber);
             Self { events, _guard }
+        }
+
+        /// Assert that a connection was lost and replaced, and that its events
+        /// say it was `category`'s, as another category's may be fine.
+        pub(crate) fn assert_reconnected(&self, category: &str) {
+            let logged = self.take();
+            for event in ["market_data.feed.dropped", "market_data.feed.restored"] {
+                let categories: Vec<_> = logged
+                    .iter()
+                    .filter(|fields| fields.get("event").is_some_and(|name| name == event))
+                    .map(|fields| fields.get("category").map(String::as_str))
+                    .collect();
+                assert!(!categories.is_empty(), "no {event}");
+                assert!(
+                    categories.iter().all(|logged| *logged == Some(category)),
+                    "{event}: {categories:?}"
+                );
+            }
+        }
+
+        /// [`Self::take`], of lost books only: each one's venue, symbol (or its
+        /// channel) and reason, a gap's being `gap`.
+        pub(crate) fn take_lost_books(&self) -> Vec<String> {
+            let field = |event: &Fields, name: &str| event.get(name).cloned();
+            self.take()
+                .iter()
+                .filter(|event| {
+                    field(event, "event").is_some_and(|name| name.starts_with("market_data.book."))
+                })
+                .map(|event| {
+                    let whose = field(event, "symbol").or(field(event, "channel"));
+                    let reason = field(event, "reason").unwrap_or("gap".into());
+                    format!("{} {} {reason}", event["venue"], whose.unwrap())
+                })
+                .collect()
         }
 
         /// The events since the last call.
@@ -506,12 +603,18 @@ mod tests {
             unreported: Some(0),
         }
         .log();
-        BookLoss::other(LostReason::Crossed, "crossed book").log(
-            "travix",
-            Some("perp"),
-            "BTC-USD",
-            Some(1),
-        );
+        BookLost {
+            venue: "travix",
+            category: Some("perp"),
+            symbol: Some("BTC-USD"),
+            channel: Some("proposed"),
+            reason: LostReason::Crossed,
+            detail: "crossed book",
+            gaps_in_a_row: Some(1),
+        }
+        .log();
+        book_unrepaired("kuru2", "MONUSDC", "local [], chain [(1, 2)]");
+        recorder_failed("okx", &cause);
         market_added("okx", Some("swap"), "BTC-USDT-SWAP");
         restart_required("okx", RestartSetting::Connection, "websocket URL");
         config_stat_failed(Path::new("a.json"), &cause);
@@ -524,7 +627,7 @@ mod tests {
         publish_connect_failed(&"refused");
         publish_connection_dropped(&"closed");
         publish_failed(&"closed");
-        publish_dropped(8);
+        publish_messages_dropped(8);
 
         let events = recording.take();
         let gap = &events[3];
@@ -551,6 +654,31 @@ mod tests {
             .map(|line| line.rsplitn(3, '|').nth(2).unwrap().to_owned() + "|")
             .collect();
         assert_eq!(logged, listed);
+
+        // The tree at the top of this file: groups, and their events indented.
+        let mut group = "";
+        let mut tree = BTreeSet::new();
+        for line in include_str!("events.rs").lines() {
+            let Some((indent, entry)) = line
+                .strip_prefix("//! ")
+                .and_then(|line| line.split_once("── "))
+            else {
+                continue;
+            };
+            let mut words = entry.split_whitespace();
+            let name = words.next().unwrap();
+            if indent.chars().count() == 1 {
+                group = name;
+            } else {
+                let level = words.next().unwrap();
+                tree.insert(format!("market_data.{group}.{name} {level}"));
+            }
+        }
+        let logged: BTreeSet<String> = events
+            .iter()
+            .map(|event| format!("{} {}", event["event"], event["level"]))
+            .collect();
+        assert_eq!(logged, tree);
     }
 
     /// The guide lists exactly the values each enum field can have.

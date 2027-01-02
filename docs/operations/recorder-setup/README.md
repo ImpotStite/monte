@@ -443,7 +443,7 @@ becomes one JSON object:
   logged it, and nearly all have `message`. A recorder's lines also have `venue`,
   the name it was started with. Some lines add fields of their own.
 - **Many lines are still plain text**, even with `json`. The [events below](#log-events),
-  the startup line, the error a recorder exits with, and warnings from some
+  the startup line, and warnings from some
   libraries it uses go through `tracing`; the rest are being moved over. Until
   then, a log reader must accept both.
 - **Set it in the process environment.** A value in a `.env` file is read too
@@ -483,7 +483,9 @@ message is reworded. For example, a lost connection logs:
 | `market_data.feed.reconnect_failed` | WARN | `attempt`, `attempt_limit`, `category`, `connection`, `error`, `retry_ms`, `symbol`, `venue` | An attempt to replace it failed. |
 | `market_data.feed.restored` | INFO | `category`, `connection`, `symbol`, `venue` | It was replaced. |
 | `market_data.book.gap` | WARN | `category`, `channel`, `expected`, `gaps_in_a_row`, `got`, `symbol`, `unreported`, `venue` | A book update was missed. The book is unusable until a new snapshot. |
-| `market_data.book.lost` | WARN | `category`, `detail`, `gaps_in_a_row`, `reason`, `symbol`, `venue` | The recorder discarded a book for another `reason`, listed below. It is unusable until a new snapshot. |
+| `market_data.book.lost` | WARN | `category`, `channel`, `detail`, `gaps_in_a_row`, `reason`, `symbol`, `venue` | The recorder discarded a book for another `reason`, listed below. It is unusable until a new snapshot. |
+| `market_data.book.unrepaired` | ERROR | `detail`, `symbol`, `venue` | A KURU2 book differs from the chain's, and stays in use. Logged again at each check, once per segment, until they agree. |
+| `market_data.recorder.failed` | ERROR | `error`, `venue` | The recorder is exiting because of `error`. |
 | `market_data.market.added` | INFO | `category`, `symbol`, `venue` | [Config refresh](#config-refresh) added a market. |
 | `market_data.config.restart_required` | ERROR | `detail`, `setting`, `venue` | A changed `setting`, listed below, needs a restart. The new config was not applied. |
 | `market_data.config.stat_failed` | WARN | `error`, `path` | The config file could not be checked for changes. |
@@ -491,7 +493,7 @@ message is reworded. For example, a lost connection logs:
 | `market_data.publish.connect_failed` | WARN | `error` | Could not connect to NATS. It retries. |
 | `market_data.publish.connection_dropped` | WARN | `error` | The NATS connection was lost. It reconnects. |
 | `market_data.publish.failed` | WARN | `error` | A message could not be sent to NATS. |
-| `market_data.publish.dropped` | WARN | `dropped` | Live messages were not published: `dropped` in all since the start. Logged when that count reaches 1, 2, 4, 8 and so on. |
+| `market_data.publish.messages_dropped` | WARN | `dropped` | Live messages were not published: `dropped` in all since the start. Logged when that count reaches 1, 2, 4, 8 and so on. |
 | `market_data.publish.disabled` | ERROR | `error` | Live publishing over NATS is off until a restart. |
 | `market_data.publish.direct_disabled` | ERROR | `error` | The [direct socket](#direct-socket) could not open or stopped. It is off until a restart; NATS is unaffected. |
 | `market_data.publish.serialize_failed` | ERROR | `error` | A live message could not be encoded. |
@@ -511,10 +513,15 @@ wording can change:
 | `reason` | `sequence_restarted` | The venue's sequence numbers went backwards. |
 | `reason` | `epoch_changed` | The venue started a new version of the book. |
 | `reason` | `out_of_range` | The price moved past every level the venue had sent. |
-| `reason` | `image_mismatch` | A later snapshot disagrees with the book. |
+| `reason` | `snapshot_mismatch` | A later snapshot, or the chain, disagrees with the book. |
+| `reason` | `bbo_mismatch` | The best bid or ask the venue reports is not the book's. |
+| `reason` | `apply_failed` | An update, or a pool's state at startup, could not be applied. |
+| `reason` | `block_abandoned` | The book included a proposed block that did not finalize. |
 | `setting` | `connection` | The websocket URL, book depth, or channels changed. |
 | `setting` | `market_limit` | The new list has more markets than one connection allows. |
 
+- **`feed` is the recorder's connection to the venue,** not the Feed that
+  maintains books for strategies. `book` is one market's order book.
 - **A field that does not apply is left out.** `connection` appears only where a
   recorder replaces one of its connections alone, as Coinbase does for
   `exchange`. Connection events have a `symbol` only on Extended, where each
@@ -529,15 +536,28 @@ wording can change:
   costs every book on it. They are logged at most once a minute; `unreported`
   counts the others since the last one. A restart of its numbering, logged as
   `market_data.book.lost`, has no `symbol` either.
+- **On-chain books are repaired from the chain.** Crystal, Pendle and the
+  Uniswap and Slipstream pools log `market_data.book.lost` when a check finds
+  that a book differs from the chain's, and replace it at once. After
+  `apply_failed`, a pool is not recorded until the next check repairs it. KURU2
+  cannot repair a book this way, so it keeps the book and logs
+  `market_data.book.unrepaired`.
+- **The proposed channel keeps its own books.** When they are wrong, it
+  [resyncs](../../reference/market-data-spec/onchain-engine.md) them all and logs one
+  `market_data.book.lost` with the `channel` `proposed` and no `symbol`. An
+  update that cannot be applied to a pool can be logged twice: for its proposed
+  block, then for its finalized one.
 - **Market and restart events** come from every recorder that
   [hot-reloads](#config-refresh).
 - **Not every venue logs every event yet.** Connection events come from the
   recorders that [reconnect in process](#reconnects). Extended replaces
   its connections after a gap, so it logs `market_data.feed.dropped` instead.
-  Polymarket and the on-chain recorders still log lost books as plain text, as
-  QFEX does lost messages, which may not be book updates.
-- **Giving up is not an event of its own.** After `attempt_limit` reconnects in a
-  row, the recorder exits, and its last line is an `ERROR` that says so.
+  QFEX still logs lost messages as plain text, as they may not be book updates.
+- **Every exit on an error logs `market_data.recorder.failed` last,** such as
+  after `attempt_limit` reconnects in a row, or any lost connection on a recorder
+  that does not reconnect. A shutdown signal or `RUN_SECONDS` does not log it. A
+  panic or a `SIGKILL`, as when memory runs out, cannot, so have the supervisor
+  watch the process too.
 
 ## Supervision Checklist
 

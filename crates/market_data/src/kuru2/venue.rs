@@ -301,11 +301,11 @@ impl OnchainVenue for Kuru2Venue {
                 Ok(chain) => {
                     let local = book.top_levels(VERIFY_LEVELS);
                     if local != chain {
-                        eprintln!(
-                            "KURU2 {}: book differs from getL2Book after block {}: \
-                             local {local:?}, chain {chain:?}",
-                            market.symbol, at.number
+                        let detail = format!(
+                            "differs from getL2Book after block {}: local {local:?}, chain {chain:?}",
+                            at.number
                         );
+                        crate::events::book_unrepaired(ROOT_DIR, &market.symbol, &detail);
                     }
                 }
                 Err(error) => eprintln!(

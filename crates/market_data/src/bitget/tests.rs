@@ -167,6 +167,7 @@ fn lost_connections_reconnect_in_process() {
     let second = frames([book(1006, 1005), book(2000, 0), book(2001, 2000)]);
     let scripts = vec![(first, Hangup::Away), (second, Hangup::Drop)];
     let socket = runtime.block_on(reconnecting_socket(1, Pace::Now, scripts));
+    let recording = crate::events::recording::Recording::start();
     let result = record(&socket.url, "3", &mut |root| {
         let rows = reconnect_books(&root.join("market_data/bitget/spot/events/BTCUSDT"));
         let first = ["Snapshot [50000.0]", "L2Update []", "Snapshot []"];
@@ -179,6 +180,7 @@ fn lost_connections_reconnect_in_process() {
         assert_eq!(rows, [first.as_slice(), second.as_slice()].concat());
     });
     assert_gave_up(result, &socket, 3, "failed to connect");
+    recording.assert_reconnected("spot");
 
     let arg = json!({"instType": "SPOT", "topic": "books50", "symbol": "BTCUSDT"});
     let mut control = frames([json!({"event": "subscribe", "arg": arg})]);

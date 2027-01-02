@@ -30,6 +30,7 @@ pub mod databento;
 pub mod diagnostics;
 pub mod edgex;
 mod events;
+pub use events::recorder_failed;
 mod evm_abi;
 pub mod evm_rpc;
 pub mod extended;

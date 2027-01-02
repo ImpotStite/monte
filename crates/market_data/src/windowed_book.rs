@@ -537,7 +537,7 @@ impl WindowedBook {
             .disagreement(Side::Buy, &fresh.bids)
             .or_else(|| book.asks.disagreement(Side::Sell, &fresh.asks));
         if let Some(price) = disagreement {
-            return self.lose(BookLoss::other(LostReason::ImageMismatch, format!(
+            return self.lose(BookLoss::other(LostReason::SnapshotMismatch, format!(
                 "the held book disagrees with the image at lastSequenceId {} on the level at {price}",
                 image.market_seq
             )));

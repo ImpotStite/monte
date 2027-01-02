@@ -855,6 +855,7 @@ async fn verify_repairs_dynamic_fee_py_index_and_core_reserve_drift_on_pt_and_yt
     let mut chain_core = FakeChain::new(100, now_s, 110);
     populate_fake_chain(&mut chain_core, &core_drifted);
     let rpc_core = EvmRpcClient::new(chain_core.serve(), None, 5).unwrap();
+    let lost = [&pt_mkt, &yt_mkt].map(|pool| format!("pendle {} snapshot_mismatch", pool.symbol));
     let venue_core = PendleVenue::new(
         MONAD_CHAIN_ID,
         vec![pt_mkt, yt_mkt],
@@ -862,7 +863,9 @@ async fn verify_repairs_dynamic_fee_py_index_and_core_reserve_drift_on_pt_and_yt
         rpc_core,
         true,
     );
+    let recording = crate::events::recording::Recording::start();
     let outcome_core = venue_core.verify(&mut state, &at).await.unwrap();
+    assert_eq!(recording.take_lost_books(), lost);
     assert!(outcome_core.state_changed);
     assert_eq!(outcome_core.updates.len(), 2);
     assert_eq!(state.books()[0].pool().total_pt, core_drifted.total_pt);

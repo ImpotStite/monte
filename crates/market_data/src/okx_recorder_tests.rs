@@ -1962,16 +1962,7 @@ fn losing_either_lane_reconnects_both_in_process() {
         let before_ns = now_timestamp_ns().unwrap() - 60_000_000_000;
         let recording = crate::events::recording::Recording::start();
         let error = run_until_done(&runtime, run_from_env).expect_err("gave up");
-        // Each says which category, as the other may be fine.
-        let logged = recording.take();
-        for event in ["dropped", "restored"] {
-            let event = format!("market_data.feed.{event}");
-            let mut of = logged
-                .iter()
-                .filter(|fields| fields.get("event") == Some(&event));
-            let first = of.next().unwrap_or_else(|| panic!("no {event}"));
-            assert!(first["category"] == "spot" && of.all(|fields| fields["category"] == "spot"));
-        }
+        recording.assert_reconnected("spot");
         let after_ns = now_timestamp_ns().unwrap() + 60_000_000_000;
         assert_eq!(
             error.to_string(),

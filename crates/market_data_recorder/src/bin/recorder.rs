@@ -113,7 +113,7 @@ fn main() -> Result<ExitCode> {
             // log shows why the recorder stopped. A full queue would drop it,
             // so make room first.
             log_flush.flush();
-            tracing::error!("Error: {error:?}");
+            md::recorder_failed(venue, &error);
             ExitCode::FAILURE
         }
     })

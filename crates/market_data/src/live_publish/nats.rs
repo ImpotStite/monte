@@ -116,7 +116,7 @@ impl NatsPublisher {
         if !sent {
             let dropped = self.dropped_messages.fetch_add(1, Ordering::Relaxed) + 1;
             if dropped == 1 || dropped.is_power_of_two() {
-                crate::events::publish_dropped(dropped);
+                crate::events::publish_messages_dropped(dropped);
             }
         }
     }

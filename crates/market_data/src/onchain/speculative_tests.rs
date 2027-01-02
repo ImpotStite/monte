@@ -468,7 +468,12 @@ async fn an_abandoned_proposal_resyncs_the_channel_on_a_new_session() {
         "102 builds on the block that will win, not the one applied"
     );
 
+    let recording = crate::events::recording::Recording::start();
     harness.finalize(101).await;
+    assert_eq!(
+        recording.take_lost_books(),
+        ["fake proposed block_abandoned"]
+    );
 
     assert_eq!(
         harness.proposed_sent(),
@@ -521,7 +526,9 @@ async fn a_market_list_change_resyncs_the_channel() {
     let mut harness = Harness::new("markets", chain(&[])).await;
     *harness.desired.borrow_mut() = vec!["a".into(), "b".into(), "c".into()];
 
+    let recording = crate::events::recording::Recording::start();
     harness.finalize(101).await;
+    assert!(recording.take_lost_books().is_empty());
 
     assert_eq!(
         &harness.proposed_sent()[STARTED.len()..],
@@ -570,7 +577,12 @@ async fn a_proposal_applied_from_incomplete_receipts_resyncs_when_it_finalizes()
     harness.propose(101, &canonical_hash(101), &canonical_hash(100));
     harness.apply_next(1);
 
+    let recording = crate::events::recording::Recording::start();
     harness.finalize(101).await;
+    assert_eq!(
+        recording.take_lost_books(),
+        ["fake proposed snapshot_mismatch"]
+    );
 
     assert_eq!(
         harness.proposed_sent(),
@@ -602,9 +614,14 @@ async fn an_explicit_abandonment_resyncs_an_applied_proposal_and_drops_pending_o
 
     // Abandoning an applied proposal immediately resyncs to the finalized base,
     // leaving the winning pending proposal ready to apply.
+    let recording = crate::events::recording::Recording::start();
     harness
         .speculator
         .on_abandoned(&harness.engine, 101, "0xabandoned");
+    assert_eq!(
+        recording.take_lost_books(),
+        ["fake proposed block_abandoned"]
+    );
     assert_eq!(
         harness.proposed_sent(),
         [

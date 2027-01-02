@@ -469,6 +469,7 @@ fn lost_connections_reconnect_in_process() {
         (RECONNECT_LIMIT_ENV, Some("3")),
     ];
     let sockets = ("perp", ("ws://unused", usdm.url.as_str()));
+    let recording = crate::events::recording::Recording::start();
     let result = record_from(&runtime, sockets, &vars, |root| {
         assert_eq!(fetches.load(Ordering::SeqCst), 2, "a snapshot each");
         let rows = reconnect_books(&root.join("market_data/binance/usdm/events/BTCUSDT"));
@@ -482,6 +483,7 @@ fn lost_connections_reconnect_in_process() {
         assert_eq!(whole_books(&replayed), [first, none.clone(), second, none]);
     });
     assert_gave_up(result, &usdm, 3, "failed to connect");
+    recording.assert_reconnected("usdm");
 
     let ping = || Message::Ping(Vec::new().into());
     let limit = (RECONNECT_LIMIT_ENV, Some("1"));

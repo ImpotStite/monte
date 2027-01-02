@@ -13,6 +13,7 @@ use super::book::{DEPTH_TICKS, PoolBook};
 use super::pool::PoolState;
 use super::{ClmmMarket, EventContext, PoolChange};
 use crate::avro_files::discover_avro_files_at_or_before;
+use crate::events::{BookLoss, LostReason};
 use crate::evm_rpc::{EvmRpcClient, RpcLog, parse_hex_u64};
 use crate::onchain::resolve::ResolveAt;
 use crate::onchain::source::{STATE_LAG_DELAYS, retry_state_lag};
@@ -361,12 +362,11 @@ impl<P: ClmmProtocol> PoolVenue<P> {
             return false;
         }
         if !was_held {
-            eprintln!(
-                "{} {}: pool state differs from the chain after block {}; taking the chain's",
-                P::VENUE,
-                pool.instrument(),
-                block
-            );
+            BookLoss::other(
+                LostReason::SnapshotMismatch,
+                format!("the pool's state differs from the chain's after block {block}"),
+            )
+            .log(P::ROOT_DIR, None, pool.symbol(), None);
         }
         match book.reset(chain) {
             Ok(()) => {
@@ -483,11 +483,11 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
             match PoolBook::new(pool.clmm(), state) {
                 Ok(book) => books.push(book),
                 Err(err) => {
-                    eprintln!(
-                        "{} {}: holding pool after error seeding at block {number}: {err:#}",
-                        P::VENUE,
-                        pool.instrument(),
-                    );
+                    BookLoss::other(
+                        LostReason::ApplyFailed,
+                        format!("seeding at block {number}: {err:#}"),
+                    )
+                    .log(P::ROOT_DIR, None, pool.symbol(), None);
                     books.push(
                         PoolBook::new(pool.clmm(), PoolState::empty())
                             .expect("an empty pool draws"),
@@ -519,13 +519,11 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
                 continue;
             };
             if let Err(err) = self.apply_log(state, index, block, timestamp_ns, log, &mut output) {
-                eprintln!(
-                    "{} {}: holding pool after error in block {} log {}: {err:#}",
-                    P::VENUE,
-                    self.pools[index].instrument(),
-                    block.number,
-                    log.log_index,
-                );
+                BookLoss::other(
+                    LostReason::ApplyFailed,
+                    format!("block {} log {}: {err:#}", block.number, log.log_index),
+                )
+                .log(P::ROOT_DIR, None, self.pools[index].symbol(), None);
                 state.hold(index);
             }
         }

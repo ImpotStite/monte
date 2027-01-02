@@ -374,3 +374,48 @@ fn every_market_is_fetched_in_one_log_filter() {
     assert_eq!(filters[0]["address"], serde_json::json!(expected));
     assert_eq!(expected.len(), 2);
 }
+
+/// The chain's aggregate view cannot rebuild the book, so a wrong one stays in
+/// use, and is reported at every check until the two agree.
+#[tokio::test]
+async fn a_book_that_differs_from_the_chain_is_reported_and_kept() {
+    use super::venue::Kuru2Venue;
+    use crate::evm_rpc::EvmRpcClient;
+    use crate::onchain::{BlockRef, OnchainVenue};
+    // `getL2Book`: where each array starts, then one bid and no asks.
+    let words = [128_u64, 192, 256, 288, 1, 1_000_000, 1, 500, 0, 0];
+    let view: String = words.iter().map(|word| format!("{word:064x}")).collect();
+    let url = crate::test_env::serve_json(move |_, request| {
+        let result = format!("0x{view}");
+        (
+            200,
+            serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
+        )
+    })
+    .await;
+    let mut config = test_config();
+    config.markets.truncate(1);
+    let venue = Kuru2Venue::new(config, EvmRpcClient::new(url, None, 5).unwrap());
+    let mut state = venue.empty_state();
+    let at = BlockRef {
+        number: 100,
+        hash: format!("0x{:064x}", 100),
+        timestamp_ns: crate::recorder_common::now_timestamp_ns().unwrap(),
+    };
+    let recording = crate::events::recording::Recording::start();
+    for _ in 0..2 {
+        let outcome = venue.verify(&mut state, &at).await.unwrap();
+        assert!(!outcome.state_changed);
+        let mut events = recording.take();
+        // The HTTP client logs too.
+        events.retain(|event| event.contains_key("event"));
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["event"], "market_data.book.unrepaired");
+        assert_eq!(events[0]["level"], "ERROR");
+        assert_eq!(
+            (&*events[0]["venue"], &*events[0]["symbol"]),
+            ("kuru2", "MONUSDC")
+        );
+        assert!(events[0]["detail"].contains("(1000000, 500)"), "{events:?}");
+    }
+}

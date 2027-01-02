@@ -14,6 +14,7 @@ use super::events::{
 use super::math::PendlePoolState;
 use super::store::{INCREMENTAL, SNAPSHOT, StoredSnapshot, to_stored_event, to_stored_snapshot};
 use crate::avro_files::discover_avro_files_at_or_before;
+use crate::events::{BookLoss, LostReason};
 use crate::evm_rpc::{EvmRpcClient, RpcLog};
 use crate::onchain::source::{STATE_LAG_DELAYS, retry_state_lag};
 use crate::onchain::{
@@ -216,9 +217,15 @@ impl PendleVenue {
                 }
                 Err(err) => {
                     for &index in &indices {
-                        eprintln!(
-                            "{VENUE} {}: holding pool after log decode error in block {}: {err:#}",
-                            self.pools[index].instrument, block.number
+                        BookLoss::other(
+                            LostReason::ApplyFailed,
+                            format!("decoding block {}: {err:#}", block.number),
+                        )
+                        .log(
+                            ROOT_DIR,
+                            None,
+                            &self.pools[index].symbol,
+                            None,
                         );
                         state.hold(index);
                     }
@@ -254,9 +261,15 @@ impl PendleVenue {
                             });
                         }
                         Err(err) => {
-                            eprintln!(
-                                "{VENUE} {}: holding pool after error in block {} log {}: {err:#}",
-                                self.pools[index].instrument, block.number, ctx.log_index
+                            BookLoss::other(
+                                LostReason::ApplyFailed,
+                                format!("block {} log {}: {err:#}", block.number, ctx.log_index),
+                            )
+                            .log(
+                                ROOT_DIR,
+                                None,
+                                &self.pools[index].symbol,
+                                None,
                             );
                             state.hold(index);
                         }
@@ -562,10 +575,22 @@ impl OnchainVenue for PendleVenue {
                 // On historical backfill (`!recent`), keep reserve replay exact
                 // and only refresh out-of-band `pyIndex` / router fee overrides.
                 let repaired = if was_held || (recent && core_differs) {
-                    eprintln!(
-                        "{VENUE} {}: restoring pool from chain after block {}",
-                        pool.instrument, at.number
-                    );
+                    if was_held {
+                        // Its loss was logged when it was held.
+                        eprintln!(
+                            "{VENUE} {}: restoring pool from chain after block {}",
+                            pool.instrument, at.number
+                        );
+                    } else {
+                        BookLoss::other(
+                            LostReason::SnapshotMismatch,
+                            format!(
+                                "the pool's state differs from the chain's after block {}",
+                                at.number
+                            ),
+                        )
+                        .log(ROOT_DIR, None, &pool.symbol, None);
+                    }
                     chain_state.clone()
                 } else if dynamic_changed {
                     PendlePoolState {

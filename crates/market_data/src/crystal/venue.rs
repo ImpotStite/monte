@@ -17,6 +17,7 @@ use super::store::{
 };
 use super::{CrystalConfig, CrystalMarket};
 use crate::avro_files::discover_avro_files_at_or_before;
+use crate::events::{BookLoss, LostReason};
 use crate::evm_rpc::{EvmRpcClient, RpcLog, parse_hex_u64};
 use crate::onchain::source::{STATE_LAG_DELAYS, retry_state_lag};
 use crate::onchain::{
@@ -357,11 +358,14 @@ impl OnchainVenue for CrystalVenue {
                 Ok(walk) => {
                     let local = orders_in_walk_range(&book.orders(), &walk);
                     if sorted(&local) != sorted(&walk.orders) {
-                        eprintln!(
-                            "Crystal {}: book differs from the chain after block {}; reseeding \
-                             from the walk",
-                            market.symbol, at.number
-                        );
+                        BookLoss::other(
+                            LostReason::SnapshotMismatch,
+                            format!(
+                                "the book differs from the chain's after block {}",
+                                at.number
+                            ),
+                        )
+                        .log("crystal", None, &market.symbol, None);
                         *book = CrystalBookState::from_orders(market.clone(), &walk.orders);
                         outcome.state_changed = true;
                     }

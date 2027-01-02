@@ -17,6 +17,7 @@ mod tests;
 
 use crate::background_avro_writer::BackgroundAvroWriter;
 use crate::config_refresh::{recv_refresh, spawn_config_watcher};
+use crate::events::{BookLoss, LostReason};
 use crate::level_events::{ArchivedTradeSide, LevelChange};
 use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
@@ -452,7 +453,7 @@ impl App {
         let mut accepted_hash: Option<String> = None;
         let mut accepted_best_bid = ReportedBbo::Absent;
         let mut accepted_best_ask = ReportedBbo::Absent;
-        let mut resync: Option<(String, bool)> = None;
+        let mut resync: Option<(BookLoss, bool)> = None;
         for change in delta.changes {
             if !market.synced || resync.is_some() {
                 // Drop the rest of a gapped batch and subsequent updates, but
@@ -479,8 +480,11 @@ impl App {
                     None,
                 ) => {
                     resync = Some((
-                        format!(
-                            "unsequenced price_change after sequenced cursor ({cur_epoch}:{cur_seq})"
+                        BookLoss::other(
+                            LostReason::MissingSequence,
+                            format!(
+                                "unsequenced price_change after sequenced cursor ({cur_epoch}:{cur_seq})"
+                            ),
                         ),
                         true,
                     ));
@@ -496,8 +500,11 @@ impl App {
                     if epoch != *cur_epoch {
                         // Expected publisher restart: resync without counting a mismatch strike.
                         resync = Some((
-                            format!(
-                                "NEX publisher epoch changed ({cur_epoch}:{cur_seq} -> {epoch}:{seq})"
+                            BookLoss::other(
+                                LostReason::EpochChanged,
+                                format!(
+                                    "NEX publisher epoch changed ({cur_epoch}:{cur_seq} -> {epoch}:{seq})"
+                                ),
                             ),
                             false,
                         ));
@@ -513,10 +520,14 @@ impl App {
                         *cur_seq = seq;
                         true
                     } else {
+                        let expected = cur_seq.saturating_add(1);
                         resync = Some((
-                            format!(
-                                "NEX sequence gap on epoch {cur_epoch}: expected {}, got {seq}",
-                                cur_seq.saturating_add(1)
+                            BookLoss::gap(
+                                expected as i64,
+                                Some(seq as i64),
+                                format!(
+                                    "NEX sequence gap on epoch {cur_epoch}: expected {expected}, got {seq}"
+                                ),
                             ),
                             true,
                         ));
@@ -543,13 +554,13 @@ impl App {
                 accepted.push(change.level);
             }
         }
-        if let Some((reason, count_strike)) = resync {
+        if let Some((loss, count_strike)) = resync {
             market.sequence_resubscribe_pending = true;
             return self.trigger_resync(
                 &delta.asset_id,
                 delta.timestamp_ns,
                 received_timestamp_ns,
-                &reason,
+                &loss,
                 count_strike,
             );
         }
@@ -680,12 +691,15 @@ impl App {
         let Some(market) = self.markets.get(asset_id) else {
             return Ok(());
         };
-        let reason = format!(
-            "BBO mismatch (local=({:?}, {:?}), reported=({reported_best_bid:?}, {reported_best_ask:?}))",
-            market.book.best_bid(),
-            market.book.best_ask(),
+        let loss = BookLoss::other(
+            LostReason::BboMismatch,
+            format!(
+                "BBO mismatch (local=({:?}, {:?}), reported=({reported_best_bid:?}, {reported_best_ask:?}))",
+                market.book.best_bid(),
+                market.book.best_ask(),
+            ),
         );
-        self.trigger_resync(asset_id, timestamp_ns, received_timestamp_ns, &reason, true)
+        self.trigger_resync(asset_id, timestamp_ns, received_timestamp_ns, &loss, true)
     }
 
     fn trigger_resync(
@@ -693,7 +707,7 @@ impl App {
         asset_id: &str,
         timestamp_ns: i64,
         received_timestamp_ns: i64,
-        reason: &str,
+        loss: &BookLoss,
         count_strike: bool,
     ) -> Result<()> {
         let Some(market) = self.markets.get_mut(asset_id) else {
@@ -703,21 +717,19 @@ impl App {
             market.consecutive_mismatches += 1;
             if market.consecutive_mismatches >= MAX_CONSECUTIVE_MISMATCHES {
                 bail!(
-                    "Polymarket {} book hit {} consecutive resync failures ({reason})",
+                    "Polymarket {} book hit {} consecutive resync failures ({})",
                     market.config.instrument,
                     market.consecutive_mismatches,
+                    loss.detail,
                 );
             }
-            eprintln!(
-                "Polymarket {} book {reason} ({}/{}); resubscribing",
-                market.config.instrument, market.consecutive_mismatches, MAX_CONSECUTIVE_MISMATCHES,
-            );
-        } else {
-            eprintln!(
-                "Polymarket {} book {reason}; resubscribing",
-                market.config.instrument,
-            );
         }
+        loss.log(
+            "polymarket",
+            None,
+            &market.config.instrument_symbol,
+            count_strike.then_some(market.consecutive_mismatches),
+        );
         market.book.clear();
         market.pending = None;
         market.synced = false;

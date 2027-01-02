@@ -722,7 +722,10 @@ async fn verify_refreshes_dynamic_fees_on_historical_backfill_and_recent_blocks(
         hash: format!("0x{:064x}", 22_000_101),
         timestamp_ns: now_ns + 1_000_000_000,
     };
+    let recording = crate::events::recording::Recording::start();
     let outcome = venue.verify(&mut state, &drift_block).await.unwrap();
+    let lost = format!("slipstream {} snapshot_mismatch", whype_kntq().symbol());
+    assert_eq!(recording.take_lost_books(), [lost]);
     assert!(storage_hits.load(Ordering::SeqCst) > hits_before_drift);
     assert!(outcome.state_changed);
     assert!(outcome.updates.is_empty());

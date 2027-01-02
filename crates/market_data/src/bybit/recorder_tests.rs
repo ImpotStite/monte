@@ -1036,7 +1036,9 @@ fn losing_either_lane_reconnects_both_in_process() {
     ];
     with(&socket.url, &vars, &mut |root| {
         let before_ns = now_timestamp_ns().unwrap() - 60_000_000_000;
+        let recording = crate::events::recording::Recording::start();
         let error = run_until_done(&runtime, run_from_env).expect_err("gave up");
+        recording.assert_reconnected("linear");
         let after_ns = now_timestamp_ns().unwrap() + 60_000_000_000;
         assert_eq!(
             error.to_string(),

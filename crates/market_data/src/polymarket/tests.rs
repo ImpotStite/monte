@@ -264,6 +264,7 @@ fn bbo_mismatch_unseeds_resubscribes_and_three_mismatches_bail() {
         )
     };
 
+    let recording = crate::events::recording::Recording::start();
     // Mismatch 1 -> held at ts, triggers unseed + resubscribe once ts advances
     app.handle_text(&snap, recv_ns).expect("snap 1");
     app.handle_text(&bad_pc(now_ms), recv_ns + 1_000_000)
@@ -282,6 +283,10 @@ fn bbo_mismatch_unseeds_resubscribes_and_three_mismatches_bail() {
         .expect("mismatch 2 timeout");
     assert_eq!(app.resubscribe, vec![YES_TOKEN.to_string()]);
     app.resubscribe.clear();
+
+    let symbol = &app.markets[YES_TOKEN].config.instrument_symbol;
+    let lost = format!("polymarket {symbol} bbo_mismatch");
+    assert_eq!(recording.take_lost_books(), [lost.clone(), lost]);
 
     // Mismatch 3 -> bail
     app.handle_text(&snap, recv_ns + 600_000_000)
@@ -1388,6 +1393,7 @@ async fn nex_epoch_and_seq_tracking_handles_duplicates_stale_books_gaps_and_rest
     let market = test_market(YES_TOKEN, "nex-seq-test", "Yes");
     let config = test_config(&dir, market);
     let mut app = test_app(config);
+    let recording = crate::events::recording::Recording::start();
     let now_ms = unix_ms();
     let recv_ns = now_ms * 1_000_000;
 
@@ -1551,6 +1557,19 @@ async fn nex_epoch_and_seq_tracking_handles_duplicates_stale_books_gaps_and_rest
         .expect("unsequenced after sequenced triggers resync");
     assert!(!app.markets[YES_TOKEN].synced);
     assert_eq!(app.resubscribe, vec![YES_TOKEN.to_string()]);
+
+    let symbol = &app.markets[YES_TOKEN].config.instrument_symbol;
+    let lost = [
+        "gap",
+        "epoch_changed",
+        "epoch_changed",
+        "epoch_changed",
+        "missing_sequence",
+    ];
+    assert_eq!(
+        recording.take_lost_books(),
+        lost.map(|reason| format!("polymarket {symbol} {reason}"))
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
